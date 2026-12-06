@@ -983,6 +983,20 @@ class TestCandidateIdentityProjection(unittest.TestCase):
         return json.loads((self.out / "engines" / "impeccable" / "contract"
                            / "snapshot-contract.v1.json").read_text(encoding="utf-8"))
 
+    def test_stage_one_refuses_a_stale_package_pin_before_writing_output(self):
+        upstream = self.root / "upstream"
+        (upstream / "skill").mkdir(parents=True)
+        (upstream / "ENGINE_VERSION").write_text("0.1.38\n")
+        (upstream / "package.json").write_text('{"version":"4.13.4"}\n')
+        script = ENGINE_DIR / "build" / "skill-source" / "stage1_normalize_skill_source.py"
+        proc = subprocess.run(
+            [sys.executable, str(script), "--upstream", str(upstream),
+             "--out", str(self.out), "--engine-lock", str(self.candidate_lock)],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("different package versions", proc.stdout)
+        self.assertFalse(self.out.exists())
+
     def test_probe_identity_projected_and_receipt_hashes_match(self):
         proc = run_stage(ENGINE_DIR, self.candidate_lock, self.out)
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)

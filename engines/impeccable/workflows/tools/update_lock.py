@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Rewrite the engine lock for a reviewed upstream candidate.
 
-Only the pin identity moves: commit, tree, `ENGINE_VERSION`, commit date and
-subject. Everything else in `ENGINE-LOCK.json` — the toolchain, the patch list,
+Only the pin identity moves: commit, tree, `ENGINE_VERSION`, upstream package
+version, commit date and subject. Everything else in `ENGINE-LOCK.json` — the toolchain, the patch list,
 the adapter version, the included and excluded crates, the vendoring rule — is
 left for a human to change deliberately, and the previous pin is kept in the lock
 as `supersededPin` so the history of what the engine was built from stays
@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import re
 import subprocess
 import sys
 import urllib.request
@@ -41,8 +42,16 @@ def http_json(url: str):
         return json.loads(response.read().decode("utf-8"))
 
 
+def package_version(package_json: str) -> str:
+    manifest = json.loads(package_json)
+    version = manifest.get("version") if isinstance(manifest, dict) else None
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("the pinned package.json does not carry a dotted-semver version")
+    return version
+
+
 def resolve(args, commit: str) -> dict:
-    """Fill in the tree, version, date and subject for a commit."""
+    """Fill in the tree, engine/package versions, date and subject for a commit."""
     if args.source:
         source = Path(args.source)
         if (source / ".git").exists():
@@ -52,13 +61,13 @@ def resolve(args, commit: str) -> dict:
             try:
                 git("cat-file", "-e", f"{commit}^{{commit}}")
                 tree = git("rev-parse", f"{commit}^{{tree}}")
-                version = subprocess.run(
-                    ["git", "-C", str(source), "show", f"{commit}:ENGINE_VERSION"],
-                    capture_output=True, text=True, check=True).stdout.strip()
+                version = git("show", f"{commit}:ENGINE_VERSION")
+                published_package_version = package_version(git("show", f"{commit}:package.json"))
                 meta = git("log", "-1", "--format=%cI%x09%s", commit).split("\t", 1)
                 return {
                     "tree": tree,
                     "engineVersion": version,
+                    "packageVersion": published_package_version,
                     "commitDate": meta[0],
                     "commitSubject": meta[1] if len(meta) > 1 else None,
                     "resolvedVia": "local clone",
@@ -67,9 +76,11 @@ def resolve(args, commit: str) -> dict:
                 pass
     data = http_json(f"{API}/repos/{args.upstream_repo}/commits/{commit}")
     blob = http_json(f"{API}/repos/{args.upstream_repo}/contents/ENGINE_VERSION?ref={commit}")
+    manifest = http_json(f"{API}/repos/{args.upstream_repo}/contents/package.json?ref={commit}")
     return {
         "tree": data["commit"]["tree"]["sha"],
         "engineVersion": base64.b64decode(blob["content"]).decode("utf-8").strip(),
+        "packageVersion": package_version(base64.b64decode(manifest["content"]).decode("utf-8")),
         "commitDate": data["commit"]["committer"]["date"],
         "commitSubject": data["commit"]["message"].splitlines()[0],
         "resolvedVia": "github api",
@@ -89,7 +100,11 @@ def main() -> int:
 
     lock_path = Path(args.lock).expanduser().resolve()
     lock = json.loads(lock_path.read_text(encoding="utf-8"))
-    resolved = resolve(args, args.commit)
+    try:
+        resolved = resolve(args, args.commit)
+    except (KeyError, OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+        return 2
 
     if args.engine_version and args.engine_version != resolved["engineVersion"]:
         print(json.dumps({
@@ -106,6 +121,7 @@ def main() -> int:
     upstream["commit"] = args.commit
     upstream["tree"] = resolved["tree"]
     upstream["engineVersion"] = resolved["engineVersion"]
+    upstream["packageVersion"] = resolved["packageVersion"]
     upstream["commitDate"] = resolved["commitDate"]
     upstream["commitSubject"] = resolved["commitSubject"]
     upstream["supersededPin"] = {
@@ -132,6 +148,7 @@ def main() -> int:
         "previousCommit": previous.get("commit"),
         "newCommit": args.commit,
         "engineVersion": resolved["engineVersion"],
+        "packageVersion": resolved["packageVersion"],
         "note": "the frozen contract, patches and adapter were NOT modified; a contract change needs coordinator review",
     }, indent=2))
     return 0

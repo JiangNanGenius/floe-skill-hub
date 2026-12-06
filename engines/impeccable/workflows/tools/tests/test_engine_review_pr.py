@@ -806,19 +806,23 @@ esac
         subprocess.run(["git", "init", "-q", "-b", "main", str(upstream)],
                        check=True, env=BASE_ENV)
         (upstream / "ENGINE_VERSION").write_text("0.1.18\n")
-        subprocess.run(["git", "-C", str(upstream), "add", "ENGINE_VERSION"],
+        (upstream / "package.json").write_text('{"version":"4.13.4"}\n')
+        subprocess.run(["git", "-C", str(upstream), "add", "ENGINE_VERSION", "package.json"],
                        check=True, env=BASE_ENV)
         subprocess.run(["git", "-C", str(upstream), *GIT_IDENTITY, "commit", "-qm",
                         "Engine 0.1.18"], check=True, env=BASE_ENV)
         commit = subprocess.run(["git", "-C", str(upstream), "rev-parse", "HEAD"],
                                 capture_output=True, text=True,
                                 env=BASE_ENV).stdout.strip()
+        (upstream / "package.json").write_text('{"version":"9.9.9"}\n')
         update = subprocess.run(
             [sys.executable, str(TOOLS_DIR / "update_lock.py"),
              "--lock", str(repo / verify.LOCK_REL), "--commit", commit,
              "--engine-version", "0.1.18", "--source", str(upstream)],
             capture_output=True, text=True, env=BASE_ENV, timeout=120)
         self.assertEqual(update.returncode, 0, update.stdout + update.stderr)
+        proposal = json.loads((repo / verify.LOCK_REL).read_bytes())
+        self.assertEqual(proposal["upstream"]["packageVersion"], "4.13.4")
         self.make_remote(repo)
         proc, payload, _, _ = self.run_pr(
             repo, "empty", "--lock-auto", "--candidate-commit", commit,
@@ -905,7 +909,8 @@ esac
         subprocess.run(["git", "init", "-q", "-b", "main", str(upstream)],
                        check=True, env=BASE_ENV)
         (upstream / "ENGINE_VERSION").write_text("0.1.18\n")
-        subprocess.run(["git", "-C", str(upstream), "add", "ENGINE_VERSION"],
+        (upstream / "package.json").write_text('{"version":"4.13.4"}\n')
+        subprocess.run(["git", "-C", str(upstream), "add", "ENGINE_VERSION", "package.json"],
                        check=True, env=BASE_ENV)
         subprocess.run(["git", "-C", str(upstream), *GIT_IDENTITY, "commit", "-qm",
                         "Engine 0.1.18"], check=True, env=BASE_ENV)

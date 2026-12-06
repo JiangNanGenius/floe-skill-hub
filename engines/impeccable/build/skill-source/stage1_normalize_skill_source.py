@@ -346,6 +346,15 @@ def main() -> int:
     package_version = json.loads((args.upstream / "package.json").read_text(encoding="utf-8"))["version"]
 
     out = args.out
+    engine_lock_path = args.engine_lock if args.engine_lock is not None \
+        else out.parent.parent / "engines" / "impeccable" / "ENGINE-LOCK.json"
+    engine_lock = json.loads(engine_lock_path.read_text(encoding="utf-8")) if engine_lock_path.is_file() else {}
+    upstream_pin = engine_lock.get("upstream", {})
+    if args.engine_lock is not None and upstream_pin.get("packageVersion") != package_version:
+        print(json.dumps({"ok": False,
+                          "error": "the staged lock and pinned package.json have different package versions"}))
+        return 2
+
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"stage 1 refused: {out} already exists and is not empty; "
                          "this tool never deletes existing output — run into a fresh work root")
@@ -465,10 +474,6 @@ def main() -> int:
 
     # 6. The source lock: the pin this derivation came from, plus a digest of
     #    every file written, so a reviewer can tell a re-run from a hand edit.
-    engine_lock_path = args.engine_lock if args.engine_lock is not None \
-        else out.parent.parent / "engines" / "impeccable" / "ENGINE-LOCK.json"
-    engine_lock = json.loads(engine_lock_path.read_text(encoding="utf-8")) if engine_lock_path.is_file() else {}
-    upstream_pin = engine_lock.get("upstream", {})
     lock = {
         "role": "source lock for the Floe Impeccable skill source and its paired engine",
         "upstream": {

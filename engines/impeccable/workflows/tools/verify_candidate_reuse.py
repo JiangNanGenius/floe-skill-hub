@@ -1021,6 +1021,7 @@ def expected_candidate_lock(base_lock: dict, candidate: dict) -> dict:
     upstream["commit"] = candidate["commit"]
     upstream["tree"] = candidate["tree"]
     upstream["engineVersion"] = candidate["engineVersion"]
+    upstream["packageVersion"] = candidate["packageVersion"]
     upstream["commitDate"] = candidate["commitDate"]
     upstream["commitSubject"] = candidate["commitSubject"]
     upstream["supersededPin"] = {
