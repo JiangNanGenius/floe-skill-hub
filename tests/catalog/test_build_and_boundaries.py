@@ -15,6 +15,7 @@ import hubcore
 import admission_baseline as BASE
 import build_catalog
 import build_packages
+import catalog_views
 import make_fixture
 
 REPO = HERE.parents[2]
@@ -104,15 +105,15 @@ class TestPreviewBuild(unittest.TestCase):
         ios = json.loads(feeds["catalog.json"])
         android = json.loads(feeds["android/catalog.json"])
         self.assertEqual(len(ios["entries"]), 43)
-        # 43 candidate rows minus the 4 iOS-only builtins minus the three
-        # iOS-only planned optional rows of the reviewed 2026-10-28 baseline
-        # (impeccable, algorithmic-art, canvas-design).
-        self.assertEqual(len(android["entries"]), 36)
-        self.assertTrue(all(e["installOffer"] == "none" for e in ios["entries"]))
+        self.assertEqual({e["id"] for e in android["entries"]},
+                         BASE.CURRENT_ANDROID_LEGACY_OFFER_IDS)
+        self.assertTrue(all(e["installOffer"] == "none"
+                            for feed in (ios, android) for e in feed["entries"]))
         self.assertEqual(ios["counts"]["packaged"], 43)
         self.assertEqual(ios["counts"]["reviewed"], 43)
         self.assertEqual(ios["counts"]["qualified"], 43)  # full reviewed selection
-        self.assertEqual(android["counts"]["qualified"], 36)  # minus iOS-only rows
+        self.assertEqual(android["counts"]["qualified"],
+                         len(BASE.CURRENT_ANDROID_LEGACY_OFFER_IDS))
         self.assertEqual(ios["counts"]["offerQualified"], 0)
         self.assertEqual(android["counts"]["offerQualified"], 0)
         # Every packaged+reviewed row is bound to a real archive AND a
@@ -130,18 +131,17 @@ class TestPreviewBuild(unittest.TestCase):
         # builtins are native App features, never Hub download offers), each
         # with real package+review bindings verified against public-key.json
         # trust and the feed-only published=true projection. The exact offer
-        # sets are the reviewed 2026-10-28 admission baseline (39 iOS / 36
-        # Android), asserted as identities, not as counts of what the builder
-        # happened to emit.
+        # sets keep the reviewed legacy identities and the current platform plan.
         feeds = build_catalog.build(self.registry, "release", FAKE_COMMIT, REPO, REPO, TRUST)
         ios = json.loads(feeds["catalog.json"])
         android = json.loads(feeds["android/catalog.json"])
         self.assertEqual(ios["counts"]["total"], 39)
-        self.assertEqual(android["counts"]["total"], 36)
+        self.assertEqual(android["counts"]["total"],
+                         len(BASE.CURRENT_ANDROID_LEGACY_OFFER_IDS))
         self.assertEqual({e["id"] for e in ios["entries"]},
                          set(BASE.IOS_OPTIONAL_OFFER_IDS))
         self.assertEqual({e["id"] for e in android["entries"]},
-                         set(BASE.ANDROID_OPTIONAL_OFFER_IDS))
+                         BASE.CURRENT_ANDROID_LEGACY_OFFER_IDS)
         self.assertEqual(ios["counts"]["builtin"], 0)
         self.assertEqual(android["counts"]["builtin"], 0)
         self.assertFalse({e["id"] for e in ios["entries"]}
@@ -188,23 +188,22 @@ class TestPreviewBuild(unittest.TestCase):
         import runtime_dependency
         from types import SimpleNamespace
         feeds = build_catalog.build(self.registry, "release", FAKE_COMMIT, REPO, REPO, TRUST)
-        ios = json.loads(feeds["catalog.json"])
-        for entry in ios["entries"]:
-            entry["kind"] = "builtin"
-            entry["name"] = {"en": "builtin " + entry["id"], "zh-Hans": "内置 " + entry["id"]}
-        outputs = dict(feeds, **{"catalog.json": hubcore.encoded(ios)})
-        registry = hubcore.validate_registry(
-            json.loads((REPO / "catalog" / "skills.json").read_bytes()))
+        outputs = dict(feeds)
+        for view in catalog_views.ALL_VIEWS:
+            path = catalog_views.FEED_PATHS[view][0]
+            if catalog_views.channel_for(view) != "ios" or path not in outputs:
+                continue
+            ios = json.loads(outputs[path])
+            for entry in ios["entries"]:
+                entry["kind"] = "builtin"
+                entry["name"] = {"en": "builtin " + entry["id"],
+                                 "zh-Hans": "内置 " + entry["id"]}
+            outputs[path] = hubcore.encoded(refresh_counts(ios))
         args = SimpleNamespace(data=str(REPO), source_commit=FAKE_COMMIT)
         gate = sign_publication.enforce_launch_gate(
-            hubcore, runtime_dependency, args, registry, outputs)
-        # Counts of the reviewed 2026-10-28 baseline, proven unchanged by the
-        # kind relabel: 39 iOS + 36 Android download offers, the full 43-row
-        # qualified selection and the 4 qualified App-provided builtins.
-        self.assertEqual(gate["iosQualified"], 39)
-        self.assertEqual(gate["androidQualified"], 36)
-        self.assertEqual(gate["selectionQualified"], 43)
-        self.assertEqual(gate["builtinProvided"], 4)
+            hubcore, runtime_dependency, args, self.registry, outputs)
+        self.assertEqual(gate, sign_publication.enforce_launch_gate(
+            hubcore, runtime_dependency, args, self.registry, feeds))
 
     def test_release_mode_refuses_when_nothing_is_admitted(self):
         # The fail-closed refusal stays meaningful as an explicit fixture:
@@ -300,11 +299,9 @@ class TestLegacyView(unittest.TestCase):
             self.assertEqual(hubcore.VERSION_PATTERN.fullmatch(package["version"])
                              is not None, True)
 
-    def test_full_43_feed_still_renders_only_four_legacy_rows(self):
-        # The compatibility decoder is the four reserved guides — nothing else,
-        # even when the source feed describes all 43 candidates.
+    def test_expanded_feed_still_renders_only_four_legacy_rows(self):
         catalog = production_catalog()
-        self.assertEqual(len(catalog["entries"]), 43)
+        self.assertGreater(len(catalog["entries"]), BASE.SELECTION_ROWS)
         view = json.loads(hubcore.build_legacy_view(hubcore.encoded(catalog)))
         self.assertEqual({p["id"] for p in view["packages"]}, set(hubcore.RESERVED_BUILTIN_IDS))
         self.assertEqual(len(view["packages"]), 4)

@@ -46,6 +46,7 @@ sys.path.insert(0, str(HERE / "tests" / "catalog"))
 import fixture_status  # noqa: E402
 import admission_baseline as BASE  # noqa: E402
 import hubcore  # noqa: E402
+import catalog_views  # noqa: E402
 import publication_immutability as pi  # noqa: E402
 import sign_publication  # noqa: E402
 
@@ -711,24 +712,36 @@ class RealRepositoryTests(unittest.TestCase):
                         f"current {channel} offer {entry['id']} "
                         f"{entry['version']} not covered")
 
+    def _published_outputs(self):
+        return {rel: (HERE / rel).read_bytes() for rel in catalog_views.FEED_FILES
+                if (HERE / rel).is_file()}
+
+    def _update_offers(self, outputs, channel, ids, update):
+        for view in catalog_views.ALL_VIEWS:
+            path = catalog_views.FEED_PATHS[view][0]
+            if catalog_views.channel_for(view) != channel or path not in outputs:
+                continue
+            feed = json.loads(outputs[path])
+            for entry in feed["entries"]:
+                if entry["id"] in ids:
+                    update(entry)
+            outputs[path] = hubcore.encoded(feed)
+
     def test_republishing_the_current_bytes_is_allowed(self):
         baseline = pi.build_validated_baseline(HERE)
-        outputs = {
-            "catalog.json": (HERE / "catalog.json").read_bytes(),
-            "android/catalog.json": (HERE / "android" / "catalog.json").read_bytes(),
-        }
-        self.assertTrue(pi.assert_immutable_publication(outputs, baseline))
+        self.assertTrue(pi.assert_immutable_publication(self._published_outputs(), baseline))
 
     def test_a_single_changed_offer_digest_is_refused(self):
         baseline = pi.build_validated_baseline(HERE)
-        for channel, rel in (("ios", "catalog.json"),
-                             ("android", "android/catalog.json")):
-            doc = json.loads((HERE / rel).read_bytes())
-            doc["entries"][0]["package"] = dict(doc["entries"][0]["package"],
-                                                contentDigest="f" * 64)
-            outputs = {rel: hubcore.encoded(doc)}
-            with self.assertRaises(hubcore.HubError, msg=channel):
-                pi.assert_immutable_publication(outputs, baseline)
+        for channel in catalog_views.LEGACY_VIEWS:
+            with self.subTest(channel=channel):
+                outputs = self._published_outputs()
+                legacy_path = catalog_views.FEED_PATHS[channel][0]
+                first_id = json.loads(outputs[legacy_path])["entries"][0]["id"]
+                self._update_offers(outputs, channel, {first_id},
+                                    lambda e: e["package"].update(contentDigest="f" * 64))
+                with self.assertRaisesRegex(hubcore.HubError, "immutable publication refused"):
+                    pi.assert_immutable_publication(outputs, baseline)
 
     def test_current_publication_commit_pin_verifies(self):
         head = _git(HERE, "rev-parse", "HEAD").strip()
@@ -745,33 +758,28 @@ class RealRepositoryTests(unittest.TestCase):
         # cumulative baseline this passes with no expected-count anywhere —
         # appending never requires a manual baseline update.
         baseline = pi.build_validated_baseline(HERE)
-        outputs = {}
-        for rel, channel in (("catalog.json", "ios"),
-                             ("android/catalog.json", "android")):
-            doc = json.loads((HERE / rel).read_bytes())
-            appended = [
-                {"id": entry["id"], "version": "99.0.0",
-                 "package": {"path": hubcore.package_path_for(
-                     entry["id"], "99.0.0", channel),
-                     "contentDigest": "e" * 64}}
-                for entry in doc["entries"][:3]]
-            doc["entries"] = list(doc["entries"]) + appended
-            outputs[rel] = hubcore.encoded(doc)
+        outputs = self._published_outputs()
+        version = "99.0.0"
+        for channel in catalog_views.LEGACY_VIEWS:
+            legacy_path = catalog_views.FEED_PATHS[channel][0]
+            entries = json.loads(outputs[legacy_path])["entries"][:3]
+
+            def new_version(entry):
+                id_ = entry["id"]
+                entry["version"] = version
+                entry["package"]["path"] = hubcore.package_path_for(id_, version, channel)
+                entry["package"]["contentDigest"] = "e" * 64
+                entry["review"]["path"] = f"reviews/{id_}/{version}.review.json"
+
+            self._update_offers(outputs, channel, {e["id"] for e in entries}, new_version)
         self.assertTrue(pi.assert_immutable_publication(outputs, baseline))
-        # Once the coordinator's ledger extension carries the appended
-        # version, re-signing that SAME (channel, id, version) with changed
-        # bytes is refused against the grown baseline.
-        first_ios_id = json.loads(
-            (HERE / "catalog.json").read_bytes())["entries"][0]["id"]
+        first_ios_id = json.loads(outputs["catalog.json"])["entries"][0]["id"]
         extended = dict(baseline)
-        extended[("ios", first_ios_id, "99.0.0")] = "e" * 64
-        doc = json.loads(outputs["catalog.json"])
-        moved = next(e for e in doc["entries"]
-                     if e["id"] == first_ios_id and e["version"] == "99.0.0")
-        moved["package"]["contentDigest"] = "d" * 64
-        with self.assertRaises(hubcore.HubError):
-            pi.assert_immutable_publication(
-                {"catalog.json": hubcore.encoded(doc)}, extended)
+        extended[("ios", first_ios_id, version)] = "e" * 64
+        self._update_offers(outputs, "ios", {first_ios_id},
+                            lambda e: e["package"].update(contentDigest="d" * 64))
+        with self.assertRaisesRegex(hubcore.HubError, "immutable publication refused"):
+            pi.assert_immutable_publication(outputs, extended)
 
     def test_changed_or_dropped_historical_fact_is_refused(self):
         # Real-data refusal legs, strictly read-only against the repository:

@@ -19,7 +19,7 @@ and its three integration points:
     candidate HEAD.
 
 Positive coverage uses (a) the real frozen descriptor value and the real
-read-only RISC-V binary metadata (never executed) and (b) clearly test-only
+read-only ARM64 binary metadata (never executed) and (b) clearly test-only
 synthetic ELF fixtures built inline. No real private keys, no fixture trust
 in production, no production feed or qualified-source flags are touched.
 
@@ -65,18 +65,18 @@ REAL_ARTIFACT_BYTES = (REPO / REAL_ARTIFACT_REL).read_bytes()
 
 # Clearly test-only synthetic component identity; never a real release.
 SYNTHETIC_VERSION = "0.0.0+floe.9.9.9"
-SYNTHETIC_TRIPLE = "riscv64gc-unknown-linux-musl"
+SYNTHETIC_TRIPLE = "aarch64-unknown-linux-musl"
 
 
 # --------------------------------------------------------------------------
 # pure test-only synthetic fixtures
 # --------------------------------------------------------------------------
 
-def synthetic_elf(payload_size=0x800, *, e_type=2, e_machine=243, ei_class=2,
+def synthetic_elf(payload_size=0x800, *, e_type=2, e_machine=183, ei_class=2,
                   ei_data=1, ei_version=1, e_version=1, ehsize=64, phentsize=56,
                   phnum=1, phoff=64, shentsize=64, shnum=0, shoff=0,
                   with_interp=False, ph_offset=0, ph_filesz=None, ph_memsz=None):
-    """A minimal ELF64 LE RISC-V EXEC static image (public fixture header).
+    """A minimal ELF64 LE AArch64 EXEC static image (public fixture header).
 
     Built inline by the test; never downloaded, never executed.
     """
@@ -105,8 +105,8 @@ def synthetic_descriptor(data, version=SYNTHETIC_VERSION,
         "componentID": "impeccable-engine",
         "componentVersion": version,
         "minimumAppVersion": "1.7.59",
-        "target": {"os": "linux", "arch": "riscv64", "triple": triple,
-                   "format": "elf64-little-riscv-exec-static"},
+        "target": {"os": "linux", "arch": "arm64", "triple": triple,
+                   "format": "elf64-little-aarch64-exec-static"},
         "artifact": {
             "path": runtime_dependency.expected_artifact_path(version, triple),
             "size": len(data),
@@ -219,10 +219,10 @@ class TestDescriptorValidation(unittest.TestCase):
             "/engines/impeccable/dist/x/floe-impeccable",
             "engines\\impeccable\\dist\\x\\floe-impeccable",
             "engines/impeccable\0dist/x/floe-impeccable",
-            "engines//dist/impeccable-0.0.0+floe.9.9.9/riscv64gc-unknown-linux-musl/floe-impeccable",
+            "engines//dist/impeccable-0.0.0+floe.9.9.9/aarch64-unknown-linux-musl/floe-impeccable",
             "engines/./impeccable/dist/x/floe-impeccable",
-            "engines/impeccable/dist/impeccable-0.0.0+floe.9.9.9/riscv64gc-unknown-linux-musl/not-floe-impeccable",
-            "elsewhere/impeccable/dist/impeccable-0.0.0+floe.9.9.9/riscv64gc-unknown-linux-musl/floe-impeccable",
+            "engines/impeccable/dist/impeccable-0.0.0+floe.9.9.9/aarch64-unknown-linux-musl/not-floe-impeccable",
+            "elsewhere/impeccable/dist/impeccable-0.0.0+floe.9.9.9/aarch64-unknown-linux-musl/floe-impeccable",
             "",
         )
         for bad in bad_paths:
@@ -243,7 +243,7 @@ class TestDescriptorValidation(unittest.TestCase):
     def test_artifact_path_cross_field_triple_drift(self):
         descriptor = base_descriptor()
         descriptor["artifact"]["path"] = runtime_dependency.expected_artifact_path(
-            SYNTHETIC_VERSION, "riscv64gc-unknown-linux-gnu")
+            SYNTHETIC_VERSION, "aarch64-unknown-linux-gnu")
         with self.assertRaisesRegex(hubcore.HubError, "disagrees"):
             runtime_dependency.validate_descriptor(descriptor)
 
@@ -320,17 +320,17 @@ class TestArtifactBytesGate(unittest.TestCase):
         descriptor = json.loads(REAL_DESCRIPTOR_BYTES)
         runtime_dependency.validate_artifact_bytes(REAL_ARTIFACT_BYTES, descriptor,
                                                    "real-readonly")
-        # reviewed 2026-10-28 frozen engine identity: descriptor agrees with
+        # reviewed active ARM64 engine identity: descriptor agrees with
         # the independent baseline literal, and the on-disk artifact matches
         # the descriptor byte for byte (never executed).
         self.assertEqual(descriptor["componentVersion"],
-                         BASE.FROZEN_ENGINE_COMPONENT_VERSION)
+                         BASE.ACTIVE_ENGINE_COMPONENT_VERSION)
         self.assertEqual(descriptor["minimumAppVersion"],
-                         BASE.FROZEN_ENGINE_MINIMUM_APP_VERSION)
-        self.assertEqual(REAL_ARTIFACT_REL, BASE.FROZEN_ENGINE_ARTIFACT_REL)
-        self.assertEqual(len(REAL_ARTIFACT_BYTES), BASE.FROZEN_ENGINE_ARTIFACT_BYTES)
+                         BASE.ACTIVE_ENGINE_MINIMUM_APP_VERSION)
+        self.assertEqual(REAL_ARTIFACT_REL, BASE.ACTIVE_ENGINE_ARTIFACT_REL)
+        self.assertEqual(len(REAL_ARTIFACT_BYTES), BASE.ACTIVE_ENGINE_ARTIFACT_BYTES)
         self.assertEqual(hubcore.sha256_hex(REAL_ARTIFACT_BYTES),
-                         BASE.FROZEN_ENGINE_ARTIFACT_SHA256)
+                         BASE.ACTIVE_ENGINE_ARTIFACT_SHA256)
 
     def test_synthetic_fixture_binary_validates(self):
         data = synthetic_elf()
@@ -381,7 +381,7 @@ class TestArtifactBytesGate(unittest.TestCase):
     def test_wrong_machine_rejected(self):
         data = synthetic_elf(e_machine=62)  # x86-64
         descriptor = synthetic_descriptor(data)
-        with self.assertRaisesRegex(hubcore.HubError, "RISC-V"):
+        with self.assertRaisesRegex(hubcore.HubError, "AArch64"):
             runtime_dependency.validate_artifact_bytes(data, descriptor)
 
     def test_pt_interp_rejected(self):

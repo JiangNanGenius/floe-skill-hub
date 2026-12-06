@@ -71,6 +71,13 @@ IOS_ONLY_OPTIONAL_IDS = frozenset({"impeccable", "algorithmic-art",
 assert IOS_OPTIONAL_OFFER_IDS - ANDROID_OPTIONAL_OFFER_IDS == IOS_ONLY_OPTIONAL_IDS
 assert len(IOS_OPTIONAL_OFFER_IDS) == 39 and len(ANDROID_OPTIONAL_OFFER_IDS) == 36
 
+# Four historical script offers are iOS-only in the current compatibility
+# plan. The historical signed ledger assertions still use the original set.
+CURRENT_ANDROID_LEGACY_OFFER_IDS = ANDROID_OPTIONAL_OFFER_IDS - {
+    "exploratory-data-analysis", "markitdown", "scientific-visualization",
+    "statistical-analysis",
+}
+
 # --- qualified selection / execution truth --------------------------------
 EXECUTION_VERIFIED_IDS = frozenset({
     "algorithmic-art", "canvas-design", "citation-management",
@@ -125,6 +132,19 @@ FROZEN_ENGINE_ARTIFACT_REL = (
 FROZEN_ENGINE_ARTIFACT_BYTES = 5594368
 FROZEN_ENGINE_ARTIFACT_SHA256 = (
     "774333d30d6e54604342182e49853851c7e0ebfa9e92fc4216f4a68872d00a1a")
+
+
+# Active ARM64 runtime, independently recorded in the 1.2.0 release descriptor
+# and compared with the immutable artifact. Historical RISC-V facts above
+# remain available for historical fixtures.
+ACTIVE_ENGINE_COMPONENT_VERSION = "0.1.17+floe.1.2.0"
+ACTIVE_ENGINE_MINIMUM_APP_VERSION = "1.7.70"
+ACTIVE_ENGINE_ARTIFACT_REL = (
+    "engines/impeccable/dist/impeccable-0.1.17+floe.1.2.0/"
+    "aarch64-unknown-linux-musl/floe-impeccable")
+ACTIVE_ENGINE_ARTIFACT_BYTES = 6003320
+ACTIVE_ENGINE_ARTIFACT_SHA256 = (
+    "8221227bf0702fb6f50f9db0f36a7cc15a98bfe1fc1c46e6dc0b1b6d34523213")
 
 
 def load_ledger(root):

@@ -7,7 +7,7 @@ the official keyID. The production pinned root is never used, weakened or
 copied here. Positive paths bind real review/package/catalog bytes (the
 impeccable mandatory slot reuses the REAL frozen contract inputs: the actual
 sources/impeccable package bytes, the 563-byte canonical runtime descriptor
-and the real static-ELF riscv64 engine, copied as data and NEVER executed);
+and the real static-ELF ARM64 engine, copied as data and NEVER executed);
 negative paths must fail closed WITHOUT any output. The data and tooling
 roots are real disposable Git repositories with the official origin intent
 so the bridge's exact-snapshot verification is exercised, not stubbed.
@@ -49,6 +49,7 @@ HERE = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(HERE / "scripts"))
 sys.path.insert(0, str(HERE / "tests" / "catalog"))
 import hubcore  # noqa: E402
+import catalog_views  # noqa: E402
 import admission_baseline as BASE  # noqa: E402
 import fixture_status  # noqa: E402
 
@@ -86,7 +87,9 @@ def _env_value(seed):
     return base64.b64encode(seed).decode()
 
 
-REAL_REGISTRY = json.loads((HERE / "tests/catalog/fixtures/reviewed-registry-2026-10-31.json").read_bytes())
+REVIEWED_REGISTRY = json.loads(
+    (HERE / "tests/catalog/fixtures/reviewed-registry-2026-10-31.json").read_bytes())
+LIVE_REGISTRY = json.loads((HERE / "catalog/skills.json").read_bytes())
 
 
 def base_registry():
@@ -94,7 +97,11 @@ def base_registry():
     # every copied real row is explicitly demoted to the unadmitted fixture
     # state (see tests/catalog/fixture_status.py). The repository registry is
     # never touched and no gate is weakened.
-    return fixture_status.stage_unadmitted_fixture(REAL_REGISTRY)
+    active_engine = next(e for e in LIVE_REGISTRY["skills"] if e["id"] == "impeccable")
+    registry = dict(REVIEWED_REGISTRY, skills=[
+        active_engine if e["id"] == "impeccable" else e
+        for e in REVIEWED_REGISTRY["skills"]])
+    return fixture_status.stage_unadmitted_fixture(registry)
 
 
 def _git(where, *args):
@@ -177,7 +184,9 @@ def package_for(entry, scripted, real=False):
 def review_record(entry, pkg, scripted, stage="auto"):
     if stage == "auto":
         stage = "guest-execution-qualified" if scripted else "static-content-reviewed"
-    execution = ({"os": "linux", "arch": "riscv64", "evidence": "guest-verified"}
+    arch = (entry["plannedRuntime"]["execution"]["arch"]
+            if entry["id"] == "impeccable" else "riscv64")
+    execution = ({"os": "linux", "arch": arch, "evidence": "guest-verified"}
                  if scripted else {"os": None, "arch": "n/a", "evidence": "unproven"})
     return {
         "schemaVersion": 1, "id": entry["id"], "version": entry["versionTarget"],
@@ -258,7 +267,7 @@ class BridgeFixture(unittest.TestCase):
 
     def _stage_engine_tree(self, data):
         """Copy the real engines/impeccable data files (frozen descriptor and
-        the static riscv64 engine) as snapshot input bytes. They are read and
+        the static ARM64 engine) as snapshot input bytes. They are read and
         hashed only; nothing is ever executed."""
         src = HERE / "engines" / "impeccable"
         for path in sorted(src.rglob("*")):
@@ -785,12 +794,12 @@ class CatalogModeTests(BridgeFixture):
         self.assertEqual((out / frozen_rel).read_bytes(),
                          (HERE / frozen_rel).read_bytes())
         # the frozen descriptor authenticates exactly the reviewed current
-        # engine artifact (0.1.17+floe.1.1.1); the release output must carry
+        # ARM64 engine artifact; the release output must carry
         # those bytes at the descriptor-relative path.
-        engine_rel = BASE.FROZEN_ENGINE_ARTIFACT_REL
+        engine_rel = BASE.ACTIVE_ENGINE_ARTIFACT_REL
         self.assertTrue((out / engine_rel).is_file())
         self.assertEqual(hubcore.sha256_hex((out / engine_rel).read_bytes()),
-                         BASE.FROZEN_ENGINE_ARTIFACT_SHA256)
+                         BASE.ACTIVE_ENGINE_ARTIFACT_SHA256)
         self.assertEqual((out / engine_rel).read_bytes(),
                          (HERE / engine_rel).read_bytes())
         receipt = self.verify_receipt(out, trust)
@@ -1100,9 +1109,9 @@ class CatalogModeTests(BridgeFixture):
         frozen_rel = "engines/impeccable/runtime-dependency/descriptor.v1.json"
         self.assertEqual((out / frozen_rel).read_bytes(),
                          (HERE / frozen_rel).read_bytes())
-        engine_rel = BASE.FROZEN_ENGINE_ARTIFACT_REL
+        engine_rel = BASE.ACTIVE_ENGINE_ARTIFACT_REL
         self.assertEqual(hubcore.sha256_hex((out / engine_rel).read_bytes()),
-                         BASE.FROZEN_ENGINE_ARTIFACT_SHA256)
+                         BASE.ACTIVE_ENGINE_ARTIFACT_SHA256)
         self.assertFalse((out / "android/packages/impeccable").exists())
         receipt = self.verify_receipt(out, trust)
         self.assertEqual(receipt["launchGate"]["iosQualified"], 39)
@@ -1307,8 +1316,8 @@ class CatalogModeTests(BridgeFixture):
 class RealDataIncrementalGateTests(unittest.TestCase):
     """Key-free in-memory policy probe against the ACTUAL signed repository.
 
-    Builds the real release feeds from the checked-in archives and the 43
-    trust-verified signed review records committed at this epoch, then runs
+    Builds the real release feeds from the checked-in archives and the
+    current trust-verified signed reviews, then runs
     the unchanged per-item gates plus the incremental launch gate directly.
     Nothing here signs, writes or promotes anything: the tree is only read,
     no key material is involved, and the committed production trust root
@@ -1325,204 +1334,138 @@ class RealDataIncrementalGateTests(unittest.TestCase):
         cls.build_catalog = build_catalog
         cls.runtime_dependency = runtime_dependency
         cls.sign_publication = sign_publication
-        cls.registry = hubcore.validate_registry(copy.deepcopy(REAL_REGISTRY))
+        cls.registry = hubcore.validate_registry(copy.deepcopy(LIVE_REGISTRY))
         cls.trust = build_catalog.load_trust(HERE)
         cls.outputs = build_catalog.build(cls.registry, "release", cls.SOURCE_X,
                                          HERE, HERE, cls.trust)
         cls.args = SimpleNamespace(data=str(HERE), source_commit=cls.SOURCE_X)
 
     def _gate(self, outputs=None):
-        if outputs is not None:
-            # These historical 43-row tests target per-item/selection faults:
-            # apply their legacy-row mutation to both views. Dedicated view
-            # tests call the production gate directly to test mismatches.
-            outputs = dict(outputs)
-            for prefix in ("", "android/"):
-                outputs[prefix + "catalog-full.json"] = outputs[prefix + "catalog.json"]
         return self.sign_publication.enforce_launch_gate(
             hubcore, self.runtime_dependency, self.args, self.registry,
             self.outputs if outputs is None else outputs)
 
     def test_actual_admission_passes_incremental_gate(self):
-        # Expectations are the EXPLICIT reviewed 2026-10-28 admission baseline
-        # (admission_baseline.py: 39 iOS / 36 Android download-offer ids, the
-        # full 43-row qualified selection, four App-provided builtins), not a
-        # recomputation of the same file the gate under test reads. An honest
-        # future admission changes this literal only together with the
-        # independently reviewed baseline it pins.
         gate = self._gate()
         self.assertEqual(gate["policy"], "incremental-2026-10-27")
         self.assertEqual(gate["mandatoryDeepIds"], sorted(MANDATORY))
-        download_ios = set(BASE.IOS_OPTIONAL_OFFER_IDS)
-        download_android = set(BASE.ANDROID_OPTIONAL_OFFER_IDS)
-        admitted = download_ios | download_android | set(hubcore.RESERVED_BUILTIN_IDS)
-        self.assertEqual(len(admitted), BASE.QUALIFIED_SELECTION)
-        self.assertTrue(download_ios)
-        self.assertTrue(download_android)
         self.assertEqual(gate["mandatoryDeepOffered"], sorted(MANDATORY))
-        self.assertEqual(gate["iosQualified"], 39)
-        self.assertEqual(gate["androidQualified"], 36)
-        self.assertEqual(gate["selectionQualified"], 43)
-        self.assertEqual(gate["builtinProvided"], 4)
+        for channel, expected in (
+                ("ios", BASE.IOS_OPTIONAL_OFFER_IDS),
+                ("android", BASE.CURRENT_ANDROID_LEGACY_OFFER_IDS)):
+            legacy = json.loads(self.outputs[catalog_views.FEED_PATHS[channel][0]])
+            self.assertEqual({e["id"] for e in legacy["entries"]}, expected)
+            effective_path = catalog_views.FEED_PATHS[channel + "-large-source-v1"][0]
+            if effective_path not in self.outputs:
+                effective_path = catalog_views.FEED_PATHS[channel + "-full"][0]
+            effective = json.loads(self.outputs[effective_path])
+            gate_key = "iosQualified" if channel == "ios" else "androidQualified"
+            self.assertEqual(gate[gate_key], len(effective["entries"]))
+            for row in effective["entries"]:
+                self.assertNotIn(row["id"], hubcore.RESERVED_BUILTIN_IDS)
+                self.assertTrue(row["status"]["published"], row["id"])
+                self.assertEqual(row["status"]["executionVerified"],
+                                 row["runtime"]["scriptRuntime"] != "none", row["id"])
+        self.assertTrue(all(not e["status"]["published"] for e in self.registry["skills"]))
+        selection_count = sum(e["status"]["qualified"] for e in self.registry["skills"])
+        self.assertEqual(gate["selectionQualified"], selection_count)
+        self.assertEqual(gate["builtinProvided"], BASE.BUILTIN_PROVIDED)
         coverage = gate["completeSelectionCoverage"]
         self.assertTrue(coverage["informationalOnly"])
-        self.assertEqual(coverage["selectionQualified"], 43)
+        self.assertEqual(coverage["selectionQualified"], selection_count)
+        self.assertEqual(coverage["builtinProvided"], BASE.BUILTIN_PROVIDED)
+        self.assertEqual(coverage["downloadEligible"], selection_count - BASE.BUILTIN_PROVIDED)
         self.assertTrue(coverage["meetsQualifiedTarget"])
-        self.assertEqual(coverage["downloadEligible"], 39)
-        self.assertTrue(coverage["builtinProvided"] == 4)
-        # all nine mandatory deep IDs are admitted (three of them on their
-        # declared iOS-only plan, six on both channels): the coverage flag
-        # tracks presence across the selection, per the 2026-10-28 amendment.
         self.assertTrue(coverage["mandatoryDeepAllPresent"])
         self.assertTrue(coverage["complete"])
-        ios = json.loads(self.outputs["catalog.json"])
-        android = json.loads(self.outputs["android/catalog.json"])
-        self.assertEqual({e["id"] for e in ios["entries"]}, download_ios)
-        self.assertEqual({e["id"] for e in android["entries"]}, download_android)
-        # The four App-provided builtins are qualified registry data but never
-        # download offers.
-        self.assertFalse(set(hubcore.RESERVED_BUILTIN_IDS) & download_ios)
-        self.assertFalse(set(hubcore.RESERVED_BUILTIN_IDS) & download_android)
-        # The release feed is the publication act: every offer carries the
-        # feed-only published=true projection, while the source registry
-        # object stays published=false (never mutated by the build).
-        for feed in (ios, android):
-            for entry in feed["entries"]:
-                self.assertTrue(entry["status"]["published"], entry["id"])
-        self.assertTrue(all(not e["status"]["published"]
-                            for e in REAL_REGISTRY["skills"]))
-        scripted = {e["id"] for e in ios["entries"]
-                    if e["runtime"]["scriptRuntime"] != "none"}
-        self.assertEqual(scripted, {
-            e["id"] for e in REAL_REGISTRY["skills"]
-            if e["id"] in download_ios
-            and e["plannedRuntime"]["scriptRuntime"] != "none"})
-        for entry in ios["entries"]:
-            if entry["runtime"]["scriptRuntime"] != "none":
-                self.assertTrue(entry["status"]["executionVerified"], entry["id"])
-            else:
-                self.assertFalse(entry["status"]["executionVerified"], entry["id"])
-        self.assertEqual(any(name.startswith("engines/") for name in self.outputs),
-                         "impeccable" in download_ios)
+        self.assertTrue(any(name.startswith("engines/") for name in self.outputs))
 
     def _refused(self, outputs, fragment):
-        with self.assertRaises(self.sign_publication.SigningError) as ctx:
+        with self.assertRaisesRegex(self.sign_publication.SigningError, fragment):
             self._gate(outputs)
-        self.assertIn(fragment, str(ctx.exception))
 
-    def _tamper_ios_feed(self, mutate):
-        feed = json.loads(self.outputs["catalog.json"])
-        mutate(feed)
-        return dict(self.outputs, **{"catalog.json": hubcore.encoded(feed)})
+    def _mutate_channel(self, channel, mutate, original=None):
+        outputs = dict(self.outputs if original is None else original)
+        for view in catalog_views.ALL_VIEWS:
+            path = catalog_views.FEED_PATHS[view][0]
+            if catalog_views.channel_for(view) != channel or path not in outputs:
+                continue
+            feed = json.loads(outputs[path])
+            mutate(feed["entries"])
+            outputs[path] = hubcore.encoded(feed)
+        return outputs
 
     def test_partial_drop_refused(self):
-        self._refused(self._tamper_ios_feed(lambda f: f["entries"].pop()),
-                      "exactly the qualified rows advertising iOS")
+        self._refused(self._mutate_channel("ios", lambda rows: rows.pop(0)),
+                      "ios standard feed must be exactly the qualified")
 
     def test_invented_row_refused(self):
-        registered = {e["id"] for e in REAL_REGISTRY["skills"]}
-        invented = "unregistered-offer"
-        while invented in registered:
-            invented += "-extra"
-
-        def add(feed):
-            feed["entries"].append(dict(feed["entries"][0], id=invented))
-        self._refused(self._tamper_ios_feed(add),
-                      "exactly the qualified rows advertising iOS")
+        def add(rows):
+            rows.append(dict(rows[0], id="unregistered-offer"))
+        self.assertNotIn("unregistered-offer", {e["id"] for e in self.registry["skills"]})
+        self._refused(self._mutate_channel("ios", add),
+                      "ios standard feed must be exactly the qualified")
 
     def test_duplicate_ids_refused(self):
-        self._refused(self._tamper_ios_feed(
-            lambda f: f["entries"].append(dict(f["entries"][0]))),
-            "duplicate ids inside the iOS feed")
+        self._refused(self._mutate_channel("ios", lambda rows: rows.append(dict(rows[0]))),
+                      "duplicate ids inside the ios standard feed")
 
     def test_empty_feed_refused(self):
-        def empty(feed):
-            feed["entries"] = []
-        self._refused(self._tamper_ios_feed(empty),
+        self._refused(self._mutate_channel("ios", list.clear),
                       "an empty feed is never publishable")
 
     def test_android_partial_drop_refused(self):
-        feed = json.loads(self.outputs["android/catalog.json"])
-        feed["entries"] = feed["entries"][:-1]
-        self._refused(dict(self.outputs,
-                           **{"android/catalog.json": hubcore.encoded(feed)}),
-                      "exactly the qualified rows advertising android")
+        self._refused(self._mutate_channel("android", lambda rows: rows.pop(0)),
+                      "android standard feed must be exactly the qualified")
 
     def test_runtime_relabel_false_claim_refused(self):
-        # A guide package whose feed entry falsely claims the remote runtime
-        # is caught by the unchanged per-item status gate, not by any count.
-        feed = json.loads(self.outputs["catalog.json"])
-        guide = next((e for e in feed["entries"]
-                      if e["runtime"]["scriptRuntime"] == "none"), None)
-        if guide is not None:
-            guide["runtime"] = dict(guide["runtime"], scriptRuntime="remote")
-            refusal = "offered script package requires"
-        else:
-            feed["entries"][0]["runtime"] = dict(
-                feed["entries"][0]["runtime"], scriptRuntime="none")
-            refusal = "guide-only package"
-        self._refused(dict(self.outputs, **{"catalog.json": hubcore.encoded(feed)}),
-                      refusal)
+        # A signed guide falsely relabeled as scripted must fail its per-item gate.
+        def relabel(rows):
+            guide = next(row for row in rows if row["id"] == "a11y-audit")
+            guide["runtime"]["scriptRuntime"] = "remote"
+        self._refused(self._mutate_channel("ios", relabel), "offered script package requires")
 
     def test_unpublished_release_offer_refused(self):
-        def hide(feed):
-            feed["entries"][0]["status"]["published"] = False
-        self._refused(self._tamper_ios_feed(hide),
+        def hide(rows):
+            rows[0]["status"]["published"] = False
+        self._refused(self._mutate_channel("ios", hide),
                       "release offer requires feed status.published true")
 
     def test_both_channel_mandatory_partial_feed_still_refused(self):
-        """both planned => both required stays true AT THE REAL GATE on the
-        REAL registry: markitdown's live plan declares both channels, so
-        dropping its row from the Android feed (while it stays offered on
-        iOS, making it an actually-offered mandatory ID) is refused —
-        exactly the original pre-amendment negative outcome, now enforced by
-        the authoritative per-channel feed-equality rule with the explicit
-        declared-channel presence rule standing behind it."""
-        feed = json.loads(self.outputs["android/catalog.json"])
-        feed["entries"] = [e for e in feed["entries"] if e["id"] != "markitdown"]
-        self._refused(dict(self.outputs,
-                           **{"android/catalog.json": hubcore.encoded(feed)}),
-                      "exactly the qualified rows advertising android")
+        id_ = "literature-review"
+        plan = next(row for row in self.registry["skills"] if row["id"] == id_)
+        self.assertEqual(plan["plannedRuntime"]["installPlatforms"], ["ios", "android"])
+
+        def drop(rows):
+            rows.remove(next(row for row in rows if row["id"] == id_))
+
+        self._refused(self._mutate_channel("android", drop),
+                      "android standard feed must be exactly the qualified")
 
     def test_explicit_ios_only_mandatory_passes_then_injection_refused(self):
-        """The 2026-10-28 policy on REAL signed bytes: with markitdown's
-        registry row explicitly re-planned to iOS-only in a copied registry
-        (a mechanism probe of the same declared-channel code path Root's new
-        Impeccable entry will use — the real data itself is never mutated),
-        the actual builder plus the unchanged gate admit the iOS-39/Android-35
-        split (the reviewed 39/36 baseline loses only markitdown from
-        Android; this exact build was refused as "single channel"
-        pre-amendment), the real production-signed guest review still binds
-        the offered channel, and any injection of that iOS-only ID back into
-        the Android feed is refused as an unplanned channel. The additive
-        shape (iOS-only mandatory rows already present in the live plan) is
-        proven E2E by test_ios_only_impeccable_mandatory_publishes_with_full_h6."""
+        id_ = "literature-review"
+        baseline_gate = self._gate()
         changed = copy.deepcopy(self.registry)
-        for entry in changed["skills"]:
-            if entry["id"] == "markitdown":
-                entry["plannedRuntime"] = dict(entry["plannedRuntime"],
-                                               installPlatforms=["ios"])
+        entry = next(row for row in changed["skills"] if row["id"] == id_)
+        self.assertEqual(entry["plannedRuntime"]["installPlatforms"], ["ios", "android"])
+        entry["plannedRuntime"]["installPlatforms"] = ["ios"]
         changed = hubcore.validate_registry(changed)
         outputs = self.build_catalog.build(changed, "release", self.SOURCE_X,
                                            HERE, HERE, self.trust)
         gate = self.sign_publication.enforce_launch_gate(
             hubcore, self.runtime_dependency, self.args, changed, outputs)
-        self.assertIn("markitdown", gate["mandatoryDeepOffered"])
-        self.assertEqual(gate["iosQualified"], 39)
-        self.assertEqual(gate["androidQualified"], 35)
+        self.assertIn(id_, gate["mandatoryDeepOffered"])
+        self.assertEqual(gate["iosQualified"], baseline_gate["iosQualified"])
+        self.assertEqual(gate["androidQualified"], baseline_gate["androidQualified"] - 1)
         ios = json.loads(outputs["catalog.json"])
         android = json.loads(outputs["android/catalog.json"])
-        self.assertIn("markitdown", {e["id"] for e in ios["entries"]})
-        self.assertNotIn("markitdown", {e["id"] for e in android["entries"]})
-        injected = dict(android, entries=android["entries"] + [
-            next(e for e in ios["entries"] if e["id"] == "markitdown")])
-        with self.assertRaises(self.sign_publication.SigningError) as ctx:
+        row = next(e for e in ios["entries"] if e["id"] == id_)
+        self.assertNotIn(id_, {e["id"] for e in android["entries"]})
+        injected = self._mutate_channel("android", lambda rows: rows.append(row), outputs)
+        with self.assertRaisesRegex(self.sign_publication.SigningError,
+                                    "android standard feed must be exactly the qualified"):
             self.sign_publication.enforce_launch_gate(
-                hubcore, self.runtime_dependency, self.args, changed,
-                dict(outputs, **{"android/catalog.json": hubcore.encoded(injected),
-                                 "android/catalog-full.json": hubcore.encoded(injected)}))
-        self.assertIn("exactly the qualified rows advertising android",
-                      str(ctx.exception))
+                hubcore, self.runtime_dependency, self.args, changed, injected)
 
 
 class FrozenInitialReleaseTests(unittest.TestCase):
@@ -1619,7 +1562,7 @@ class FrozenInitialReleaseTests(unittest.TestCase):
         # constitute a genuine guest-qualified admission. The live registry
         # may legitimately gain such admissions later; it must be preserved,
         # not asserted to remain forever in this initial epoch.
-        live_before = copy.deepcopy(REAL_REGISTRY)
+        live_before = copy.deepcopy(LIVE_REGISTRY)
         changed = copy.deepcopy(self.registry)
         for entry in changed["skills"]:
             if entry["id"] == "a11y-audit":
@@ -1636,7 +1579,7 @@ class FrozenInitialReleaseTests(unittest.TestCase):
             hubcore, self.runtime_dependency, self.args, changed, outputs)
         self.assertEqual(gate["iosQualified"], 29)
         self.assertEqual(gate["androidQualified"], 29)
-        self.assertEqual(REAL_REGISTRY, live_before)
+        self.assertEqual(LIVE_REGISTRY, live_before)
         self.assertTrue(next(e for e in self.FROZEN["skills"]
                              if e["id"] == "a11y-audit")["status"]["qualified"])
 

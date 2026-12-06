@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Registry contract tests: 43 rows, pins, statuses, names and blockers."""
+"""Registry contract tests: stable plan slots, pins, statuses and blockers."""
 import hashlib
 import json
 import pathlib
@@ -18,6 +18,8 @@ import admission_baseline as BASE
 
 REPO = HERE.parents[2]
 REGISTRY = json.loads((REPO / "catalog" / "skills.json").read_bytes())
+LEGACY_SELECTION = [e for e in REGISTRY["skills"]
+                    if e["planNumber"] <= BASE.SELECTION_ROWS]
 
 EXPECTED_DEEP = {"literature-review", "exploratory-data-analysis", "statistical-analysis",
                  "scientific-visualization", "markitdown", "impeccable",
@@ -230,20 +232,23 @@ class TestRegistry(unittest.TestCase):
         self.entries = {e["id"]: e for e in REGISTRY["skills"]}
 
     def test_counts_and_kinds(self):
-        self.assertEqual(len(REGISTRY["skills"]), 43)
+        self.assertEqual(len(LEGACY_SELECTION), BASE.SELECTION_ROWS)
         builtins = [e for e in REGISTRY["skills"] if e["kind"] == "builtin"]
         self.assertEqual({e["id"] for e in builtins}, set(hubcore.RESERVED_BUILTIN_IDS))
-        self.assertEqual(sum(1 for e in REGISTRY["skills"] if e["kind"] == "optional"), 39)
+        self.assertEqual({e["id"] for e in LEGACY_SELECTION if e["kind"] == "optional"},
+                         BASE.IOS_OPTIONAL_OFFER_IDS)
 
     def test_plan_rows_unique(self):
-        self.assertEqual(sorted(e["planNumber"] for e in REGISTRY["skills"]),
-                         list(range(1, 44)))
+        rows = sorted(REGISTRY["skills"], key=lambda e: e["planNumber"])
+        self.assertEqual([e["planNumber"] for e in rows], list(range(1, len(rows) + 1)))
+        self.assertEqual(tuple(e["id"] for e in rows[:BASE.SELECTION_ROWS]),
+                         hubcore.LEGACY_PLAN_IDS)
 
     def test_deep_adaptations_are_the_nine_planned(self):
-        self.assertEqual({e["id"] for e in REGISTRY["skills"] if e["deepAdaptation"]},
+        self.assertEqual({e["id"] for e in LEGACY_SELECTION if e["deepAdaptation"]},
                          EXPECTED_DEEP)
 
-    def test_current_admission_is_exact_after_signed_reviews(self):
+    def test_legacy_admission_is_exact_after_signed_reviews(self):
         # Positive truth of the reviewed 2026-10-28 admission baseline (see
         # admission_baseline.py): every row is packaged+reviewed+licenseChecked
         # (all 43 records carry verified signatures), the FULL selection is
@@ -255,25 +260,25 @@ class TestRegistry(unittest.TestCase):
         # a recomputation of the file under test.
         admitted = EXPECTED_GUIDE_QUALIFIED | EXPECTED_GUEST_EXEC_VERIFIED
         self.assertEqual(len(admitted), BASE.QUALIFIED_SELECTION)
-        for e in REGISTRY["skills"]:
+        for e in LEGACY_SELECTION:
             st = e["status"]
             self.assertTrue(st["packaged"] and st["reviewed"] and st["licenseChecked"],
                             f"{e['id']} must be packaged+reviewed+licenseChecked")
-            self.assertFalse(st["published"], f"{e['id']} claims publication")
             self.assertEqual(st["qualified"], e["id"] in admitted, e["id"])
             self.assertEqual(st["executionVerified"], e["id"] in EXPECTED_GUEST_EXEC_VERIFIED,
                              e["id"])
-        self.assertEqual({e["id"] for e in REGISTRY["skills"] if e["status"]["qualified"]},
+        self.assertTrue(all(not e["status"]["published"] for e in REGISTRY["skills"]))
+        self.assertEqual({e["id"] for e in LEGACY_SELECTION if e["status"]["qualified"]},
                          admitted)
         # the scripted population of the registry is exactly the eleven rows
         # that hold guest receipts; nothing else may hide behind a script plan
-        self.assertEqual({e["id"] for e in REGISTRY["skills"]
+        self.assertEqual({e["id"] for e in LEGACY_SELECTION
                           if e["plannedRuntime"]["scriptRuntime"] != "none"},
                          EXPECTED_SCRIPT_ROWS)
         # The nine mandatory deep IDs are the final admitted script set: each
         # ships as a remote-script package with its own real guest receipt,
         # and a guide row can never appear in that verified set.
-        for e in REGISTRY["skills"]:
+        for e in LEGACY_SELECTION:
             if e["id"] in EXPECTED_DEEP:
                 self.assertEqual(e["plannedRuntime"]["scriptRuntime"], "remote", e["id"])
                 self.assertTrue(e["status"]["qualified"], e["id"])
@@ -633,12 +638,12 @@ class TestRegistry(unittest.TestCase):
         target["name"] = {"en": "Impeccable", "zh-Hans": "Impeccable"}
         hubcore.validate_registry(brand)  # kept-identical brand names stay legal
 
-    def test_execution_claims_are_exact_and_minimal(self):
+    def test_legacy_execution_claims_are_exact_and_minimal(self):
         # 32 of 43 rows must keep unproven evidence; only the eleven script
         # rows with genuine guest receipts (the 2 early guests + the nine
         # mandatory deep IDs) may claim guest-verified, and only with
         # executionVerified set. Guides carry no execution claim at all.
-        for e in REGISTRY["skills"]:
+        for e in LEGACY_SELECTION:
             if e["id"] in EXPECTED_GUEST_EXEC_VERIFIED:
                 self.assertEqual(e["plannedRuntime"]["execution"]["evidence"],
                                  "guest-verified", e["id"])
