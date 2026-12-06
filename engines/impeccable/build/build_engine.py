@@ -161,7 +161,30 @@ def export_tree(source: Path, commit: str, build_dir: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-def apply_patches(build_dir: Path) -> list[dict]:
+def patch_paths(patch_dir: Path, upstream_commit: str) -> list[Path]:
+    """Select the complete patch set for the verified upstream commit."""
+    if re.fullmatch(r"[0-9a-f]{40}", upstream_commit) is None:
+        fail("the upstream commit is not a full git SHA")
+    baseline = sorted(patch_dir.glob("*.patch"))
+    if not baseline or any(path.is_symlink() or not path.is_file() for path in baseline):
+        fail("the baseline upstream patch set is missing or invalid")
+    profiles = patch_dir / "by-upstream"
+    profile = profiles / upstream_commit
+    if profiles.is_symlink() or profile.is_symlink():
+        fail("the upstream patch profile cannot be a symbolic link", commit=upstream_commit)
+    if not profile.exists():
+        return baseline
+    if not profile.is_dir():
+        fail("the upstream patch profile must be a directory", commit=upstream_commit)
+    selected = sorted(profile.iterdir())
+    if ([path.name for path in selected] != [path.name for path in baseline]
+            or any(path.is_symlink() or not path.is_file() for path in selected)):
+        fail("the upstream patch profile must contain the complete baseline patch list",
+             commit=upstream_commit)
+    return selected
+
+
+def apply_patches(build_dir: Path, upstream_commit: str) -> list[dict]:
     """Apply every tracked patch and then prove it took effect.
 
     `git apply` is deliberately not used: the build tree lives under `Local/`,
@@ -194,14 +217,11 @@ def apply_patches(build_dir: Path) -> list[dict]:
     patch's output) is a genuine anomaly and stops the build.
     """
     applied = []
-    if not PATCH_DIR.is_dir():
-        verify_patch_effects(build_dir, applied)
-        return applied
     patch_bin = shutil.which("patch")
     if not patch_bin:
         fail("patch(1) is required to apply the tracked upstream patches")
     apply_args = [patch_bin, "-p1", "--forward", "--fuzz=0", "--no-backup-if-mismatch"]
-    for patch in sorted(PATCH_DIR.glob("*.patch")):
+    for patch in patch_paths(PATCH_DIR, upstream_commit):
         digest = sha256_file(patch)
         dry = subprocess.run(
             apply_args + ["--dry-run", "-i", str(patch)],
@@ -831,7 +851,7 @@ def main() -> int:
     pin = verify_pin(args.source, lock)
     print(f"[pin] {pin['commit']} tree={pin['tree']} ENGINE_VERSION={pin['engineVersion']}", flush=True)
     export_tree(args.source, pin["commit"], args.build_dir)
-    patches = apply_patches(args.build_dir)
+    patches = apply_patches(args.build_dir, pin["commit"])
     print(f"[patches] applied {len(patches)}", flush=True)
     staged = stage_adapter(args.build_dir)
     print(f"[adapter] staged {len(staged['contractFiles'])} contract files, "

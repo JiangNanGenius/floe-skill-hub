@@ -1177,14 +1177,25 @@ def verify_provenance(provenance: dict, candidate: dict, base_lock: dict, engine
 
     patches = floe.get("patches")
     require(isinstance(patches, list) and patches, "PROVENANCE.json carries no patch digests")
+    patch_dir = Path(engine_dir) / "patches"
+    profiles = patch_dir / "by-upstream"
+    profile = profiles / candidate["commit"]
+    require(not profiles.is_symlink() and not profile.is_symlink(),
+            "the upstream patch profile cannot be a symbolic link")
+    if profile.exists():
+        require(profile.is_dir(), "the upstream patch profile must be a directory")
+        require([f"patches/{path.name}" for path in sorted(profile.iterdir())]
+                == base_lock.get("floe", {}).get("patches"),
+                "the upstream patch profile disagrees with the tracked patch list")
+        patch_dir = profile
     patch_names = []
     for entry in patches:
         require(isinstance(entry, dict), "a PROVENANCE.json patch entry is malformed")
         name = entry.get("patch")
         require(isinstance(name, str) and name and "/" not in name and name not in patch_names,
                 f"the PROVENANCE.json patch name is unsafe: {name!r}")
-        path = Path(engine_dir) / "patches" / name
-        require(path.is_file(), f"the tracked patch is missing: {name}")
+        path = patch_dir / name
+        require(path.is_file() and not path.is_symlink(), f"the tracked patch is missing or invalid: {name}")
         require(sha256_file(path) == entry.get("sha256"),
                 f"PROVENANCE.json patch digest for {name} does not match the tracked patch")
         patch_names.append(name)

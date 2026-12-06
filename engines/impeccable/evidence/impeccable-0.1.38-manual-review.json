@@ -1,0 +1,45 @@
+{
+  "observedDateUTC": "2026-12-06",
+  "status": "manual-review-candidate",
+  "hubBase": "76cfe9b2b62d3f752f17c2d912c2feac6045c107",
+  "upstream": {
+    "commit": "e89679badc43b111c9b305bb7f2916ac29d1a451",
+    "tree": "141733f8ac96a85e6dd5914b597ce5855e8dc573",
+    "engineVersion": "0.1.38"
+  },
+  "upstreamSkillVersion": "4.13.4",
+  "adapterVersion": "1.2.0",
+  "patchSha256": {
+    "0001-floe-context-network-and-updater-trim.patch": "230ef794e8a70abf3a9c757b51d211e73fd9c444f9cebb124281195e7f214fc5",
+    "0002-floe-rule-pass-limiter.patch": "322a724ef50a77accce7d48a09d909a96d4fcb70bdb54e3bd43b5b35601a5411"
+  },
+  "rust": "1.98.1 (48a229ceaefd4985c50990b14116b6d856af0985)",
+  "zig": "0.17.0",
+  "target": "aarch64-unknown-linux-musl",
+  "artifact": {
+    "bytes": 7835360,
+    "sha256": "771a53850bc0e3948e2492f2bebc67670672ec06f4d26d3381c6604e6a702b6e",
+    "kind": "Static AArch64 ELF"
+  },
+  "qemu": "10.2.1 user-mode per engine invocation on x86_64 Linux",
+  "adapterTestsPassed": 49,
+  "contractChecksPassed": 61,
+  "hostBehaviourChecksPassed": 74,
+  "arm64BehaviourChecksPassed": 74,
+  "upstreamParityCasesPerRun": 25,
+  "publishedArm64Baseline": {
+    "engineVersion": "0.1.17",
+    "sha256": "8221227bf0702fb6f50f9db0f36a7cc15a98bfe1fc1c46e6dc0b1b6d34523213",
+    "behaviourChecksPassed": 74,
+    "resultDocumentsCompared": 21,
+    "unapprovedDifferences": 0
+  },
+  "derivedSkillSourceFiles": 44,
+  "dependencyAudit": {
+    "reachableCrates": 130,
+    "tlsProviders": [],
+    "componentReviewLinked": false
+  },
+  "actualFloeGuestQualified": false,
+  "appAccepted": false
+}

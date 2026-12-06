@@ -13,6 +13,12 @@ successful updater run, it re-proves that run's candidate against the engine
 inputs checked out now and opens (or reports) the same draft `ENGINE-LOCK.json`
 proposal. Root dispatches it explicitly; it is not scheduled.
 
+An upstream commit that needs a patch rebase uses a complete patch profile
+under `engines/impeccable/patches/by-upstream/<commit>/` with the same filenames
+as the baseline patches. The builder selects the profile by the verified source
+commit and applies it with zero fuzz. Preflight, provenance and artifact
+recovery use the same profile, while older pins retain their original bytes.
+
 ## Update policy
 
 The automatic (scheduled) path only ever proposes **forward** updates:

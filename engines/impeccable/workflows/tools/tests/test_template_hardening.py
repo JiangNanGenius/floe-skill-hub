@@ -1062,6 +1062,28 @@ class TestCandidateIdentityProjection(unittest.TestCase):
         self.assertEqual(TRACKED_LOCK.read_bytes(), tracked_lock_copy.read_bytes())
 
 
+class TestPatchProfiles(unittest.TestCase):
+    def test_selects_exact_commit_profile_and_preserves_the_baseline(self):
+        builder = load_module(TRACKED_BUILDER, "build_engine_patch_profile")
+        with tempfile.TemporaryDirectory() as temp:
+            patches = Path(temp)
+            names = ("0001-network.patch", "0002-limiter.patch")
+            for name in names:
+                (patches / name).write_text("baseline")
+            candidate = "a" * 40
+            profile = patches / "by-upstream" / candidate
+            profile.mkdir(parents=True)
+            for name in names:
+                (profile / name).write_text("rebased")
+            self.assertEqual(builder.patch_paths(patches, "b" * 40),
+                             [patches / name for name in names])
+            self.assertEqual(builder.patch_paths(patches, candidate),
+                             [profile / name for name in names])
+            (profile / names[0]).unlink()
+            with self.assertRaises(SystemExit):
+                builder.patch_paths(patches, candidate)
+
+
 class TestStagedBuilderIntegration(unittest.TestCase):
     """No heavy build: a synthetic candidate source proves the staged builder
     passes verify_pin against the CANDIDATE lock (where the tracked builder
