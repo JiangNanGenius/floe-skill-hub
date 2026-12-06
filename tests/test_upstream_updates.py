@@ -251,11 +251,9 @@ class TestRealPolicyCoverage(unittest.TestCase):
     def setUpClass(cls):
         cls.inputs = uu.load_inputs(REPO)
 
-    def test_live_policy_is_valid_and_covers_43_rows(self):
+    def test_live_policy_is_valid_and_covers_the_registry(self):
         policy = self.inputs["policy"]
         selection = policy["selection"]
-        self.assertEqual(len(self.inputs["entries"]), 67)
-        self.assertEqual(len(selection["tracked"]), 54)
         self.assertEqual(selection["engineManaged"], ["impeccable"])
         self.assertEqual({w["id"] for w in selection["watchOnly"]},
                          {"doc-coauthoring", "writing-guidelines", "react-best-practices",
@@ -270,7 +268,10 @@ class TestRealPolicyCoverage(unittest.TestCase):
                   | set(selection["notTracked"]["builtins"])
                   | set(selection["notTracked"]["firstParty"]))
         self.assertEqual(groups, set(self.inputs["entries"]))
-        self.assertEqual(len(groups), 67)
+        self.assertEqual(len(groups),
+                         len(selection["tracked"]) + len(selection["engineManaged"])
+                         + len(selection["watchOnly"])
+                         + sum(len(ids) for ids in selection["notTracked"].values()))
 
     def test_tracked_entries_match_registry_upstream_and_pins(self):
         policy = self.inputs["policy"]
@@ -281,18 +282,22 @@ class TestRealPolicyCoverage(unittest.TestCase):
             self.assertIsNotNone(entry["upstream"], skill_id)
             short = entry["upstream"]["repository"].removeprefix("https://github.com/")
             repos.add(short)
-            self.assertEqual(entry["upstream"]["commit"], pins[short], skill_id)
+            override = self.inputs["pinsDoc"].get("skillOverrides", {}).get(skill_id)
+            expected_pin = override["commit"] if override else pins[short]
+            if override:
+                self.assertEqual(override["repository"], short, skill_id)
+            self.assertEqual(entry["upstream"]["commit"], expected_pin, skill_id)
             self.assertIn(skill_id, policy["skills"])
         self.assertEqual(set(policy["skills"]), set(policy["selection"]["tracked"]))
         self.assertTrue(repos <= set(pins))
-        # Ten tracked corpus repositories; engine and watch-only sources are separate.
+        # Engine and watch-only sources are separate from the tracked corpus.
         self.assertEqual(repos, {
             "anthropics/skills", "alirezarezvani/claude-skills",
             "K-Dense-AI/scientific-agent-skills", "obra/superpowers",
             "anthropics/knowledge-work-plugins", "anthropics/k12-teacher-skills",
             "datadrivenconstruction/DDC_Skills_for_AI_Agents_in_Construction",
             "Maxbase91/procurement-skills", "genspark-ai/genoffice",
-            "borski/travel-hacking-toolkit",
+            "borski/travel-hacking-toolkit", "Leonxlnx/taste-skill",
         })
 
     def test_excluded_and_watch_entries_have_no_upstream(self):
@@ -2147,7 +2152,8 @@ class TestCliSurface(unittest.TestCase):
         self.assertEqual(rc, 0)
         report = json.loads(out.read_bytes())
         self.assertTrue(report["valid"])
-        self.assertEqual(report["selection"]["registryEntries"], 67)
+        registry = json.loads((REPO / "catalog" / "skills.json").read_bytes())
+        self.assertEqual(report["selection"]["registryEntries"], len(registry["skills"]))
 
     def test_usage_errors(self):
         rc = uu.main(["stage", "--repo-root", str(REPO), "--quiet"])

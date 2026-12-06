@@ -136,7 +136,8 @@ def make_repo(root: Path) -> dict:
         "engines/impeccable/workflows/tools/resolve_upstream_pin.py": "# fixture\n",
         "engines/impeccable/workflows/tools/stage_candidate_engine.py": "# fixture\n",
         "engines/impeccable/workflows/tools/update_lock.py": "# fixture\n",
-        "engines/impeccable/workflows/tools/verify_published_baseline.py": "# fixture\n",
+        "engines/impeccable/workflows/tools/verify_published_baseline.py":
+            (TOOLS_DIR / "verify_published_baseline.py").read_text(encoding="utf-8"),
         "tests/test_automatic_publication.py": "# fixture test\n",
     }
     for rel, content in files.items():
@@ -175,6 +176,7 @@ def make_repo(root: Path) -> dict:
                 "patches/0002-floe-rule-pass-limiter.patch",
             ],
         },
+        "targets": {verify.TARGET_TRIPLE: {"linkage": "static"}},
         "toolchain": {"rust": "1.98.1"},
         "component": {
             "componentID": "impeccable-engine",

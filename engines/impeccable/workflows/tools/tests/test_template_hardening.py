@@ -725,7 +725,7 @@ class TestUpdaterIntegrationWiring(unittest.TestCase):
         self.assertIn("${{ runner.temp }}/candidate-lock/ENGINE-LOCK.json", self.text)
 
     def test_pr_checklist_requires_regeneration_descriptor_and_guest(self):
-        for needle in ("run_pipeline.sh", "descriptor.v1.json", "TinyEMU",
+        for needle in ("run_pipeline.sh", "descriptor.v1.json", "Floe ARM64 Linux guest",
                        "candidate-derived source"):
             self.assertIn(needle, self.text)
 
@@ -994,7 +994,7 @@ class TestCandidateIdentityProjection(unittest.TestCase):
                          f"{CANDIDATE_IDENTITY['version']}+floe.{ADAPTER_CRATE_VERSION}")
         fields = {c["field"]: c for c in receipt["contractChanges"]}
         probe_change = fields["verbs[engine-probe].stdout"]
-        self.assertEqual(probe_change["before"], "impeccable-engine 0.1.17+floe.1.1.1\n")
+        self.assertEqual(probe_change["before"], f"impeccable-engine 0.1.17+floe.{ADAPTER_CRATE_VERSION}\n")
         self.assertEqual(probe_change["after"],
                          f"impeccable-engine {CANDIDATE_IDENTITY['version']}"
                          f"+floe.{ADAPTER_CRATE_VERSION}\n")
@@ -1193,7 +1193,7 @@ class TestBuildInvocationLint(unittest.TestCase):
     def test_every_build_engine_invocation_is_staged_and_online(self):
         invocations = [self.commands_only(b) for _, b in self.run_blocks()
                        if "build_engine.py" in b]
-        self.assertEqual(len(invocations), 3, "preflight + riscv64 + host expected")
+        self.assertEqual(len(invocations), 3, "preflight + guest + host expected")
         for block in invocations:
             self.assertIn('"$RUNNER_TEMP/candidate-engine/hub/engines/impeccable/build/build_engine.py"',
                           block)
@@ -1214,12 +1214,14 @@ class TestBuildInvocationLint(unittest.TestCase):
         self.assertIn('--adapter-data "$RUNNER_TEMP/candidate-engine/hub/engines/impeccable/adapter/tests/data"',
                       self.text)
         # the recorded goldens stay the tracked regression baseline
-        self.assertIn('--expected "$ENGINE_DIR/contract/expected/riscv64-docker"', self.text)
+        self.assertIn('--expected "$ENGINE_DIR/contract/expected/$DOCKER_ARCH-docker"', self.text)
 
     def test_golden_comparison_carries_identity_and_cross_arch_cli(self):
         self.assertIn('--candidate-lock "$RUNNER_TEMP/candidate-lock/ENGINE-LOCK.json"', self.text)
         self.assertIn('--build-tree "$RUNNER_TEMP/build"', self.text)
-        self.assertIn("--docker-platform linux/riscv64", self.text)
+        self.assertIn('RUST_TARGET: aarch64-unknown-linux-musl', self.text)
+        self.assertIn('DOCKER_ARCH: arm64', self.text)
+        self.assertIn('--docker-platform "linux/$DOCKER_ARCH"', self.text)
 
     def test_failure_logs_are_uploaded_even_when_gates_fail(self):
         self.assertIn("if: always()", self.text)

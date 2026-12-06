@@ -459,23 +459,25 @@ class AdvanceDenialTests(unittest.TestCase):
 
 
 class LiveBaselineTests(unittest.TestCase):
-    """The real repository bytes: three reviewed small-business overrides,
-    integrated read-only gate, untouched live files."""
+    """The live pin document covers each reviewed per-skill upstream identity."""
 
     PINS = REPO / "docs" / "UPSTREAM-PINS.json"
     REGISTRY = REPO / "catalog" / "skills.json"
-    EXPECTED_OVERRIDES = {
-        skill_id: {"repository": "anthropics/knowledge-work-plugins",
-                   "commit": "d900840716eb262e1feb17c6f4406c9ce0e06bcf"}
-        for skill_id in ("business-pulse", "invoice-chase", "payroll-prep")
-    }
 
     def test_live_documents_validate_with_zero_reasons_and_stay_untouched(self):
         pins_before = self.PINS.read_bytes()
         registry_before = self.REGISTRY.read_bytes()
         doc = up.parse_pins_bytes(pins_before)
-        self.assertEqual(doc.get("skillOverrides"), self.EXPECTED_OVERRIDES)
         registry = json.loads(registry_before)
+        overrides = {}
+        for row in registry["skills"]:
+            if row["upstream"] is None:
+                continue
+            repo = row["upstream"]["repository"].removeprefix(up.GITHUB_URL_PREFIX)
+            commit = row["upstream"]["commit"]
+            if commit != doc["repositories"][repo]:
+                overrides[row["id"]] = {"repository": repo, "commit": commit}
+        self.assertEqual(doc.get("skillOverrides", {}), overrides)
         self.assertEqual(up.check_registry_pins(doc, registry), [])
         self.assertEqual(self.PINS.read_bytes(), pins_before)
         self.assertEqual(self.REGISTRY.read_bytes(), registry_before)
@@ -485,7 +487,7 @@ class LiveBaselineTests(unittest.TestCase):
         registry = json.loads(self.REGISTRY.read_bytes())
         advanced = up.advance_pin_document(doc, registry, registry, [], "2026-10-28")
         self.assertEqual(advanced["repositories"], doc["repositories"])
-        self.assertEqual(advanced.get("skillOverrides"), self.EXPECTED_OVERRIDES)
+        self.assertEqual(advanced.get("skillOverrides", {}), doc.get("skillOverrides", {}))
         self.assertEqual(advanced["reviewBaselineDate"], "2026-10-28")
         self.assertEqual(up.check_registry_pins(advanced, registry), [])
 

@@ -45,7 +45,7 @@ proposed a same-version "update" every single day.
 | Job | Purpose |
 | --- | --- |
 | `pin` | resolve the newest stable upstream `engine-v*` release tag (or a dispatched ref), read `ENGINE_VERSION` at that commit, apply the forward-only update policy against `ENGINE-LOCK.json`, and report the decision (mode + reason) in the step summary (`contents: read`) |
-| `build-and-verify` | stage a validated candidate lock, contract identity and temporary test bindings; preflight the pinned patches; build the riscv64 static engine and host comparison build with the dependency audit enabled; run adapter, contract and behaviour checks; authenticate the published baseline and select exactly one strict comparison reference (matching historical goldens or a fresh record of the digest-bound published binary); regenerate candidate-derived skill source; upload reviewer artifacts. The always-run collector preserves an already-built binary, lock and original logs even when a later gate fails (`contents: read`) |
+| `build-and-verify` | stage a validated candidate lock, contract identity and temporary test bindings; preflight the pinned patches; build the ARM64 static engine and host comparison build with the dependency audit enabled; run adapter, contract and behaviour checks; authenticate the published baseline and select exactly one strict comparison reference (matching historical goldens or a fresh record of the digest-bound published binary); regenerate candidate-derived skill source; upload reviewer artifacts. The always-run collector preserves an already-built binary, lock and original logs even when a later gate fails (`contents: read`) |
 | `open-update-pr` | stage the pin with `update_lock.py` and hand the lock to the shared `open_review_pr.py` helper, which commits with the corrected `git -c key=value` identity, pushes without force, opens or reports the **draft** PR, and refuses anything except `ENGINE_DIR/ENGINE-LOCK.json` (`contents: write` + `pull-requests: write`, default token only) |
 
 ## PR-only recovery (`impeccable-engine-review.yml`)
@@ -77,7 +77,7 @@ following hold:
 * exactly one unexpired canonical `impeccable-engine-candidate` artifact
   exists, its downloaded zip matches GitHub's digest, and it extracts safely
   (no traversal, links, devices, odd modes or unknown top-level payload);
-* the compiled riscv64 ELF, build receipt, `SHA256SUMS.txt`, provenance,
+* the compiled guest-target ELF, build receipt, `SHA256SUMS.txt`, provenance,
   projected-test receipt, contract digests, behaviour logs, routed comparison,
   published-baseline record and derived source all bind to the candidate; and
 * the current published base/adapter are still byte-identical to the ones the
@@ -128,7 +128,7 @@ temp tree — invoking the tracked builder on a changed candidate would fail
 | `tools/compare_expected.py` | authenticate the candidate against its staged lock before comparing: four `engine.*` identity keys and the two mirrored diagnostic version/pin fields may move only after exact authentication. Diagnostic presence changes remain structural drift. Every other finding, coverage, target, ABI, adapter and diagnostic field stays strict; authenticated identity changes are recorded for review. No broad default ignores |
 | `tools/verify_published_baseline.py` | bind the existing published binary and temporary baseline records to the tracked lock, digest, identity, full emulated matrix and corpus. A candidate cannot become its own baseline. Hosted emulation is not real Floe guest or App acceptance |
 | `tools/update_lock.py` | rewrites the pin fields in `ENGINE-LOCK.json`, keeps the previous pin as `supersededPin`, and refuses an engine version that does not match the commit |
-| `tools/verify_candidate_reuse.py` | read-only PR-recovery verifier: authenticates the completed run, its specific build job and routed comparison, the protected-input/recipe stability, the canonical artifact digest/layout, the compiled riscv64 ELF/receipts/logs/baseline/source and the current published base; emits the tiny metadata payload. Never executes artifact code or a binary |
+| `tools/verify_candidate_reuse.py` | read-only PR-recovery verifier: authenticates the completed run, its specific build job and routed comparison, the protected-input/recipe stability, the canonical artifact digest/layout, the compiled guest-target ELF/receipts/logs/baseline/source and the current published base; emits the tiny metadata payload. Never executes artifact code or a binary |
 | `tools/open_review_pr.py` | shared PR controller: validates the verified payload or the `update_lock.py` result, commits only `ENGINE-LOCK.json` with the corrected `git -c key=value` identity, pushes without force, opens/reads back the draft PR, reports an existing matching PR idempotently and holds on conflicts |
 | `tools/stage_candidate_engine.py` | copy reviewed inputs into a caller-owned temporary tree, project the validated candidate identity into the contract and exact trusted-test expectations, and bind candidate host-test expectations to Cargo compile-target metadata. Exact anchors, reverse projections and per-file hashes preserve every other test byte; staging the published pin stays byte-identical. Tracked adapter, contract, goldens and published bytes remain untouched |
 | `tools/tests/test_template_hardening.py` | stdlib-only regressions for the admission-review fixes and the updater-integration round: pin/ref/version shape checks (valid and hostile inputs against a temporary local git clone), the forward-only decision policy, the stable-release selector, the automatic path end to end through the hermetic `--releases-json` hook, a staged-tree integration run proving `verify_pin` passes the candidate at the patch/preflight boundary while the tracked builder fails the old pin, workflow data-flow lint (no `${{ … }}` inside `run:` blocks, actions pinned to full SHAs, every compile/audit invocation carries `--allow-network` and never skips the dependency audit, staged-builder path only, job-level read/write permission scoping), and checkout-relative redaction in `build/export_evidence.py` with normal data retained. Run: `python3 -m unittest discover -s engines/impeccable/workflows/tools/tests` |
@@ -202,9 +202,9 @@ job while checks and candidate builds remain available. Set this variable
 only after explicit owner approval of the combined permission switch.
 
 1. Confirm the runner has the pinned toolchain available: Rust `1.98.1` with the
-   `riscv64gc-unknown-linux-musl` target, and zig `0.17.0` from PyPI (both are
+   `aarch64-unknown-linux-musl` target, and zig `0.17.0` from PyPI (both are
    installed by the workflow itself, pinned by `env:`).
-2. Confirm the riscv64 binfmt registration step is acceptable on the chosen
+2. Confirm the ARM64 binfmt registration step is acceptable on the chosen
    runner (it uses `docker run --privileged` inside the job's own VM).
 3. Decide where the built engine is published from, and keep that decision out of
    this workflow: the guest run in the real Floe Linux guest and the App

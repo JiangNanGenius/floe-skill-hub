@@ -28,7 +28,7 @@ What is checked, in order:
   * exactly one unexpired `impeccable-engine-candidate` artifact exists and its
     downloaded zip matches GitHub's recorded digest;
   * the zip is extracted safely (no traversal, links, devices, odd modes, or
-    unknown top-level payloads) and the compiled riscv64 ELF, its build
+    unknown top-level payloads) and the compiled guest ELF, its build
     receipt, SHA256SUMS, provenance, projected-test receipt, contract digests,
     behavioural logs, routed comparison, published-baseline record and derived
     source all bind to that one candidate and to the current published base;
@@ -66,6 +66,8 @@ from pathlib import Path, PurePosixPath
 # for the write job's clean-tree check (and keep the test/CI checkout clean).
 sys.dont_write_bytecode = True
 
+from verify_published_baseline import GUEST_TARGETS
+
 # --------------------------------------------------------------------------
 # Fixed official identity. These are deliberately not configurable: a run from
 # another repository, workflow path or branch is not this proof.
@@ -78,6 +80,16 @@ PIN_JOB_NAME = "Compare the pin with the upstream engine release"
 BUILD_JOB_NAME = "Build and verify the candidate engine"
 CANDIDATE_ARTIFACT_NAME = "impeccable-engine-candidate"
 TARGET_TRIPLE = "riscv64gc-unknown-linux-musl"
+ARM64_TARGET_TRIPLE = "aarch64-unknown-linux-musl"
+ARM64_STEPS = {
+    "Register a riscv64 binfmt handler (emulated behaviour matrix)":
+        "Register the ARM64 binfmt handler (emulated behaviour matrix)",
+    "Build the riscv64 engine from the pinned source":
+        "Build the ARM64 engine from the pinned source",
+    "Behaviour matrix on riscv64 (emulated)": "Behaviour matrix on ARM64 (emulated)",
+    "Behaviour matrix on the published baseline (emulated riscv64)":
+        "Behaviour matrix on the published baseline (emulated ARM64)",
+}
 LOCK_REL = "engines/impeccable/ENGINE-LOCK.json"
 
 SEMVER_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -544,7 +556,8 @@ def fetch_jobs(api: Api, repository: str, run_id: int) -> list:
                      "jobs")
 
 
-def verify_jobs(jobs: list, head_sha: str) -> dict:
+def verify_jobs(jobs: list, head_sha: str, target: str = TARGET_TRIPLE) -> dict:
+    step_names = ARM64_STEPS if target == ARM64_TARGET_TRIPLE else {}
     by_name: dict[str, list] = {}
     for job in jobs:
         require(isinstance(job, dict), "a job entry is not an object")
@@ -580,7 +593,8 @@ def verify_jobs(jobs: list, head_sha: str) -> dict:
         require(name not in conclusions, f"duplicate build step {name!r}")
         conclusions[name] = conclusion
 
-    for name in REQUIRED_BUILD_STEPS:
+    for step in REQUIRED_BUILD_STEPS:
+        name = step_names.get(step, step)
         require(conclusions.get(name) == "success",
                 f"required build step {name!r} is {conclusions.get(name)!r}, not success")
 
@@ -597,11 +611,13 @@ def verify_jobs(jobs: list, head_sha: str) -> dict:
     require(conclusions.get("Record the Needs/facts comparison route") == "success",
             "the routed Needs/facts comparison was not recorded")
     if route == "published":
-        for name in PUBLISHED_ROUTE_STEPS:
+        for step in PUBLISHED_ROUTE_STEPS:
+            name = step_names.get(step, step)
             require(conclusions.get(name) == "success",
                     f"published-route step {name!r} is {conclusions.get(name)!r}, not success")
     else:
-        for name in PUBLISHED_ROUTE_STEPS:
+        for step in PUBLISHED_ROUTE_STEPS:
+            name = step_names.get(step, step)
             if name == "Record the Needs/facts comparison route":
                 continue
             require(conclusions.get(name) == "skipped",
@@ -719,17 +735,21 @@ def safe_extract(zip_path: Path, destination: Path) -> list[str]:
     return names
 
 
-def check_layout(root: Path, names: list[str]) -> None:
+def check_layout(root: Path, names: list[str], target: str = TARGET_TRIPLE) -> None:
     root = Path(root)
+    guest = GUEST_TARGETS[target]
+    required_logs = tuple(rel.replace(TARGET_TRIPLE, target)
+                          .replace("verify-riscv64.json", f"verify-{guest.docker_arch}.json")
+                          for rel in REQUIRED_LOGS)
     top = {path.split("/", 1)[0] for path in names}
     require(top <= set(ALLOWED_TOP_LEVEL),
             f"the artifact carries unexpected top-level entries: {sorted(top - set(ALLOWED_TOP_LEVEL))}")
-    required = ("candidate-lock/ENGINE-LOCK.json", *REQUIRED_LOGS)
+    required = ("candidate-lock/ENGINE-LOCK.json", *required_logs)
     for rel in required:
         path = root / rel
         require(path.is_file(), f"the artifact is missing {rel}")
     logs = {path[len("logs/"):] for path in names if path.startswith("logs/")}
-    require(logs == {rel[len("logs/"):] for rel in REQUIRED_LOGS},
+    require(logs == {rel[len("logs/"):] for rel in required_logs},
             f"the artifact log set is unexpected: {sorted(logs)}")
     expected_files = {path for path in names
                       if path.startswith("expected-baseline/") and path.count("/") == 2
@@ -738,7 +758,7 @@ def check_layout(root: Path, names: list[str]) -> None:
     for path in names:
         if path.startswith("expected-baseline/"):
             parts = path.split("/")
-            require(len(parts) == 3 and parts[1] == "riscv64-docker",
+            require(len(parts) == 3 and parts[1] == f"{guest.docker_arch}-docker",
                     f"unexpected expected-baseline entry: {path}")
             require(parts[2] == "MANIFEST.json" or parts[2].endswith(".result.v1.json"),
                     f"unexpected expected-baseline file: {path}")
@@ -747,7 +767,7 @@ def check_layout(root: Path, names: list[str]) -> None:
             f"expected exactly one compiled candidate binary, found {len(dist_binaries)}")
     require(re.fullmatch(
         r"dist/impeccable-[0-9]+\.[0-9]+\.[0-9]+\+floe\.[0-9]+\.[0-9]+\.[0-9]+/"
-        r"riscv64gc-unknown-linux-musl/floe-impeccable", dist_binaries[0]) is not None,
+        rf"{re.escape(target)}/floe-impeccable", dist_binaries[0]) is not None,
         f"the compiled candidate binary is not in the canonical dist path: {dist_binaries[0]}")
     dist_root = root / "dist"
     require(dist_root.is_dir(), "the artifact carries no dist tree")
@@ -758,8 +778,8 @@ def check_layout(root: Path, names: list[str]) -> None:
     require(all(path.is_dir() for path in engine_dirs[0].iterdir()),
             "the engine dist directory carries a non-directory entry")
     targets = [path for path in engine_dirs[0].iterdir() if path.is_dir()]
-    require(len(targets) == 1 and targets[0].name == TARGET_TRIPLE,
-            "the dist tree must carry exactly the riscv64gc-unknown-linux-musl target")
+    require(len(targets) == 1 and targets[0].name == target,
+            f"the dist tree must carry exactly the {target} target")
     present = sorted(path.name for path in targets[0].iterdir())
     require(present == sorted(DIST_FILES),
             f"the dist file set is unexpected: {present}")
@@ -770,7 +790,8 @@ def check_layout(root: Path, names: list[str]) -> None:
 # --------------------------------------------------------------------------
 
 
-def elf_facts(path: Path) -> dict:
+def elf_facts(path: Path, target: str = TARGET_TRIPLE) -> dict:
+    guest = GUEST_TARGETS[target]
     data = Path(path).read_bytes()
     require(len(data) >= 64, "the candidate binary is too short to be an ELF")
     require(data[:4] == b"\x7fELF", "the candidate binary does not start with the ELF magic")
@@ -780,7 +801,8 @@ def elf_facts(path: Path) -> dict:
      e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx) = struct.unpack_from(
         "<HHIQQQIHHHHHH", data, 16)
     require(e_type == 2, f"the candidate binary is not ET_EXEC: {e_type}")
-    require(e_machine == 243, f"the candidate binary is not RISC-V: e_machine={e_machine}")
+    require(e_machine == guest.elf_machine,
+            f"the candidate binary is not {guest.elf_name}: e_machine={e_machine}")
     require(e_version == 1, "the candidate binary has an unexpected ELF version")
     require(e_phentsize == 56, f"unexpected program-header size: {e_phentsize}")
     require(e_phnum > 0, "the candidate binary has no program headers")
@@ -830,6 +852,14 @@ def verify_sha256sums(directory: Path) -> dict[str, str]:
     return entries
 
 
+def locked_guest_target(base_lock: dict) -> str:
+    targets = base_lock.get("targets")
+    require(isinstance(targets, dict), "the tracked lock carries no target map")
+    guest_targets = set(targets) & GUEST_TARGETS.keys()
+    require(len(guest_targets) == 1, "the tracked lock must name exactly one supported guest target")
+    return next(iter(guest_targets))
+
+
 def check_baseline_still_current(engine_dir: Path, base_lock: dict,
                                  receipt_path: Path) -> dict:
     require(isinstance(base_lock, dict), "the tracked ENGINE-LOCK.json is not an object")
@@ -848,7 +878,8 @@ def check_baseline_still_current(engine_dir: Path, base_lock: dict,
     require(engine_id == f"impeccable-{version}+floe.{adapter}",
             "the tracked engineId disagrees with its own pin/adapter")
 
-    dist = Path(engine_dir) / "dist" / engine_id / TARGET_TRIPLE
+    target = locked_guest_target(base_lock)
+    dist = Path(engine_dir) / "dist" / engine_id / target
     binary = dist / "floe-impeccable"
     require(binary.is_file() and binary.is_symlink() is False,
             f"the published baseline binary is missing: {binary}")
@@ -867,6 +898,8 @@ def check_baseline_still_current(engine_dir: Path, base_lock: dict,
     require(receipt.get("ok") is True and receipt.get("mode") == "verify-binary",
             "the original baseline-binary receipt is not a successful verification")
     require(receipt.get("engineId") == engine_id, "the baseline receipt engineId drifted")
+    require(receipt.get("targetTriple", TARGET_TRIPLE) == target,
+            "the baseline receipt guest target drifted")
     require(receipt.get("componentVersion") == component.get("componentVersion"),
             "the baseline receipt componentVersion drifted")
     require(receipt.get("adapterVersion") == adapter, "the baseline receipt adapterVersion drifted")
@@ -913,7 +946,8 @@ def check_baseline_matches_metadata(engine_dir: Path, base_lock: dict,
             and baseline.get("engineVersion") == upstream.get("engineVersion"),
             "the metadata baseline pin is not the tracked published pin")
     engine_id = baseline["engineId"]
-    dist = Path(engine_dir) / "dist" / engine_id / TARGET_TRIPLE
+    target = locked_guest_target(base_lock)
+    dist = Path(engine_dir) / "dist" / engine_id / target
     binary = dist / "floe-impeccable"
     require(binary.is_file() and binary.is_symlink() is False,
             "the tracked published baseline binary is missing")
@@ -1067,13 +1101,15 @@ def verify_receipt(receipt: dict, candidate: dict, binary_sha: str, binary_bytes
     require(artifact.get("format") == "ELF", "the build receipt does not describe an ELF")
     require(artifact.get("elfClass") == elf["elfClass"], "the build receipt ELF class drifted")
     require(artifact.get("endian") == elf["endian"], "the build receipt ELF endianness drifted")
-    require(artifact.get("elfMachine") == "RISC-V", "the build receipt is not RISC-V")
+    target = locked_guest_target(base_lock)
+    require(artifact.get("elfMachine") == GUEST_TARGETS[target].elf_name,
+            "the build receipt guest architecture drifted")
     require(artifact.get("elfType") == elf["elfType"], "the build receipt ELF type drifted")
     require(artifact.get("static") is True and artifact.get("dynamic") is False,
             "the build receipt does not describe a static binary")
     build = receipt.get("build")
     require(isinstance(build, dict), "the build receipt carries no build block")
-    require(build.get("target") == TARGET_TRIPLE, "the build receipt target drifted")
+    require(build.get("target") == target, "the build receipt target drifted")
     require(build.get("profile") == "release", "the build receipt profile drifted")
     require(build.get("jobs") == 6, "the build receipt job count drifted")
     require(build.get("toolchain") == base_lock.get("toolchain", {}).get("rust"),
@@ -1086,7 +1122,7 @@ def verify_receipt(receipt: dict, candidate: dict, binary_sha: str, binary_bytes
                 f"the dependency audit shows {crate!r} present")
     require(isinstance(audit.get("cratesInGraph"), int) and audit["cratesInGraph"] > 0,
             "the dependency audit graph is empty")
-    require(audit.get("target") == TARGET_TRIPLE, "the dependency audit target drifted")
+    require(audit.get("target") == target, "the dependency audit target drifted")
 
 
 def verify_provenance(provenance: dict, candidate: dict, base_lock: dict, engine_dir: Path,
@@ -1095,7 +1131,8 @@ def verify_provenance(provenance: dict, candidate: dict, base_lock: dict, engine
     require(provenance.get("engineId") == candidate["engineId"],
             "PROVENANCE.json engineId drifted")
     require(provenance.get("binary") == "floe-impeccable", "PROVENANCE.json binary name drifted")
-    require(provenance.get("target") == TARGET_TRIPLE, "PROVENANCE.json target drifted")
+    target = locked_guest_target(base_lock)
+    require(provenance.get("target") == target, "PROVENANCE.json target drifted")
     upstream = provenance.get("upstream")
     require(isinstance(upstream, dict), "PROVENANCE.json carries no upstream block")
     require(upstream.get("commit") == candidate["commit"]
@@ -1113,7 +1150,7 @@ def verify_provenance(provenance: dict, candidate: dict, base_lock: dict, engine
     require(isinstance(artifact, dict), "PROVENANCE.json carries no artifact block")
     require(artifact.get("sha256") == binary_sha and artifact.get("bytes") == binary_bytes,
             "PROVENANCE.json binary digest drifted")
-    require(artifact.get("format") == "ELF" and artifact.get("elfMachine") == "RISC-V"
+    require(artifact.get("format") == "ELF" and artifact.get("elfMachine") == GUEST_TARGETS[target].elf_name
             and artifact.get("elfType") == "EXEC" and artifact.get("static") is True
             and artifact.get("dynamic") is False,
             "PROVENANCE.json binary format drifted")
@@ -1205,7 +1242,7 @@ def verify_provenance(provenance: dict, candidate: dict, base_lock: dict, engine
 
     toolchain = provenance.get("toolchain")
     require(isinstance(toolchain, dict), "PROVENANCE.json carries no toolchain block")
-    require(toolchain.get("target") == TARGET_TRIPLE
+    require(toolchain.get("target") == target
             and toolchain.get("profile") == "release"
             and toolchain.get("jobs") == 6
             and toolchain.get("toolchain") == base_lock.get("toolchain", {}).get("rust"),
@@ -1294,16 +1331,19 @@ def verify_logs(extracted: Path, engine_dir: Path, candidate: dict, baseline: di
             require(sha256_file(path) == wanted,
                     f"the contract receipt digest for {rel} does not match the tracked contract")
 
-    riscv = load_json(logs / "verify-riscv64.json", "the emulated riscv64 behaviour log")
-    _verify_behaviour_log(riscv, "the emulated riscv64 behaviour log",
-                          architecture="riscv64", binary_sha=binary_sha)
+    target = locked_guest_target(base_lock)
+    guest = GUEST_TARGETS[target]
+    guest_run = load_json(logs / f"verify-{guest.docker_arch}.json",
+                          "the emulated guest behaviour log")
+    _verify_behaviour_log(guest_run, "the emulated guest behaviour log",
+                          architecture=guest.uname_arch, binary_sha=binary_sha)
     host = load_json(logs / "verify-host.json", "the host behaviour log")
     _verify_behaviour_log(host, "the host behaviour log", architecture="x86_64",
                           binary_sha=None)
     baselinerun = load_json(logs / "verify-baseline.json", "the published baseline behaviour log")
     _verify_behaviour_log(baselinerun, "the published baseline behaviour log",
-                          architecture="riscv64", binary_sha=baseline["binarySha256"])
-    require(riscv.get("checksTotal") == baselinerun.get("checksTotal"),
+                          architecture=guest.uname_arch, binary_sha=baseline["binarySha256"])
+    require(guest_run.get("checksTotal") == baselinerun.get("checksTotal"),
             "the candidate and baseline behaviour matrices differ in size")
 
     record = load_json(logs / "baseline-record-verify.json", "the baseline record receipt")
@@ -1311,6 +1351,8 @@ def verify_logs(extracted: Path, engine_dir: Path, candidate: dict, baseline: di
             and record.get("mode") == "verify-record",
             "the baseline record receipt is not a successful verification")
     require(record.get("engineId") == baseline["engineId"], "the baseline record engineId drifted")
+    require(record.get("targetTriple", TARGET_TRIPLE) == target,
+            "the baseline record guest target drifted")
     require(record.get("engineSha256") == baseline["binarySha256"],
             "the baseline record binary digest drifted")
     require(record.get("cases") == record.get("trackedGoldenCasesCovered")
@@ -1323,8 +1365,8 @@ def verify_logs(extracted: Path, engine_dir: Path, candidate: dict, baseline: di
             "the routed needs/facts comparison is not ok")
     require(comparison.get("goldenLabel") == f"published-baseline-{baseline['engineId']}",
             "the routed comparison label drifted")
-    require(comparison.get("candidateRunner") == "linux/riscv64",
-            "the routed comparison did not run on emulated riscv64")
+    require(comparison.get("candidateRunner") == f"linux/{guest.docker_arch}",
+            "the routed comparison did not run on the published guest platform")
     engine_doc = comparison.get("engine")
     require(isinstance(engine_doc, dict), "the routed comparison carries no engine block")
     require(engine_doc.get("observedSha256") == binary_sha,
@@ -1337,7 +1379,7 @@ def verify_logs(extracted: Path, engine_dir: Path, candidate: dict, baseline: di
     require(comparison.get("changed") == 0 and comparison.get("changedUnapproved") == []
             and comparison.get("missing") == [] and comparison.get("newCases") == [],
             "the routed comparison carries a behavioural difference")
-    require(comparison.get("verification") == riscv.get("checksTotal"),
+    require(comparison.get("verification") == guest_run.get("checksTotal"),
             "the routed comparison verification count drifted")
     identity = comparison.get("candidateIdentity")
     require(isinstance(identity, dict) and identity.get("authenticated") is True,
@@ -1365,8 +1407,8 @@ def verify_logs(extracted: Path, engine_dir: Path, candidate: dict, baseline: di
                 and change.get("candidateValue") == new_value,
                 f"the routed identity change for {field} does not match the pin move")
 
-    expected = load_json(Path(extracted) / "expected-baseline" / "riscv64-docker" / "MANIFEST.json",
-                         "the baseline manifest")
+    expected_dir = Path(extracted) / "expected-baseline" / f"{guest.docker_arch}-docker"
+    expected = load_json(expected_dir / "MANIFEST.json", "the baseline manifest")
     require(isinstance(expected, dict) and expected.get("kind") == "engine-observed goldens",
             "the baseline manifest kind drifted")
     expected_engine = expected.get("engine")
@@ -1381,7 +1423,7 @@ def verify_logs(extracted: Path, engine_dir: Path, candidate: dict, baseline: di
         name = entry.get("file")
         require(isinstance(name, str) and name and "/" not in name and "\\" not in name,
                 f"baseline case {case!r} names an unsafe file")
-        path = Path(extracted) / "expected-baseline" / "riscv64-docker" / name
+        path = expected_dir / name
         require(path.is_file(), f"baseline case {case!r} file is missing")
         require(entry.get("sha256") == sha256_file(path),
                 f"baseline case {case!r} drifted from the manifest digest")
@@ -1394,14 +1436,14 @@ def verify_logs(extracted: Path, engine_dir: Path, candidate: dict, baseline: di
                 and result_engine.get("upstreamEngineVersion") == baseline["engineVersion"]
                 and result_engine.get("floeAdapterVersion") == baseline["adapterVersion"]
                 and result_engine.get("adapterCrateVersion") == baseline["adapterVersion"]
-                and result_engine.get("targetTriple") == TARGET_TRIPLE
-                and result_engine.get("runtimeExecution") == "riscv64-linux",
+                and result_engine.get("targetTriple") == target
+                and result_engine.get("runtimeExecution") == f"{guest.uname_arch}-linux",
                 f"baseline case {case!r} does not carry the published identity")
 
     return {
         "stage": stage_log,
         "contract": contract_log,
-        "riscv": riscv,
+        "guest": guest_run,
         "host": host,
         "baselineRun": baselinerun,
         "record": record,
@@ -1452,7 +1494,8 @@ def verify_candidate_artifact(extracted: Path, engine_dir: Path, base_lock: dict
     candidate = candidate_from_proposal(proposal)
     check_proposal_against_base(base_lock, proposal, candidate)
 
-    dist = Path(extracted) / "dist" / candidate["engineId"] / TARGET_TRIPLE
+    target = locked_guest_target(base_lock)
+    dist = Path(extracted) / "dist" / candidate["engineId"] / target
     binary = dist / "floe-impeccable"
     require(binary.is_file() and binary.is_symlink() is False,
             "the candidate binary is missing from the artifact")
@@ -1463,7 +1506,7 @@ def verify_candidate_artifact(extracted: Path, engine_dir: Path, base_lock: dict
     sums = verify_sha256sums(dist)
     require(sums.get("floe-impeccable") == binary_sha,
             "the candidate SHA256SUMS entry does not match the binary")
-    elf = elf_facts(binary)
+    elf = elf_facts(binary, target)
     receipt = load_json(dist / "BUILD-RECEIPT.json", "the candidate build receipt")
     verify_receipt(receipt, candidate, binary_sha, binary_bytes, elf, base_lock)
 
@@ -1595,12 +1638,15 @@ def validate_metadata_payload(metadata: dict, repo_root, repository: str) -> dic
 
     binary = metadata.get("binary")
     _require_keys(binary, BINARY_KEYS, "the metadata binary")
-    expected_path = (f"dist/{candidate['engineId']}/{TARGET_TRIPLE}/floe-impeccable")
+    base_lock = load_json(repo_root / LOCK_REL, "the tracked ENGINE-LOCK.json")
+    target = locked_guest_target(base_lock)
+    expected_path = f"dist/{candidate['engineId']}/{target}/floe-impeccable"
     require(binary.get("path") == expected_path, "the metadata binary path is not canonical")
     require_hex(binary.get("sha256"), HEX64_RE, "the metadata binary sha256")
     require(isinstance(binary.get("bytes"), int) and not isinstance(binary.get("bytes"), bool)
             and binary["bytes"] > 0, "the metadata binary size is invalid")
-    require(binary.get("elfMachine") == 243, "the metadata binary is not RISC-V")
+    require(binary.get("elfMachine") == GUEST_TARGETS[target].elf_machine,
+            "the metadata binary architecture disagrees with the tracked guest target")
     require(binary.get("static") is True, "the metadata binary is not static")
 
     proposal = metadata.get("lockProposal")
@@ -1612,7 +1658,6 @@ def validate_metadata_payload(metadata: dict, repo_root, repository: str) -> dic
     require(candidate_from_proposal(proposal) == candidate,
             "the metadata candidate does not match the lock proposal")
 
-    base_lock = load_json(repo_root / LOCK_REL, "the tracked ENGINE-LOCK.json")
     check_proposal_against_base(base_lock, proposal, candidate)
     check_baseline_matches_metadata(Path(repo_root) / "engines" / "impeccable",
                                     base_lock, baseline)
@@ -1706,11 +1751,13 @@ def verify(args) -> dict:
     require(not status.strip(),
             f"the verification checkout is not clean: {status.strip()[:500]}")
 
+    base_lock = load_json(engine_dir / "ENGINE-LOCK.json", "the tracked ENGINE-LOCK.json")
+    target = locked_guest_target(base_lock)
     api = Api(args.api_base, api_token())
     run = fetch_run(api, repository, run_id)
     head_sha = run["head_sha"]
     jobs = fetch_jobs(api, repository, run_id)
-    build_job = verify_jobs(jobs, head_sha)
+    build_job = verify_jobs(jobs, head_sha, target)
     artifacts = fetch_artifacts(api, repository, run_id)
     artifact = verify_artifacts(artifacts, run_id, head_sha)
 
@@ -1723,7 +1770,7 @@ def verify(args) -> dict:
             "the downloaded artifact digest does not match GitHub's recorded digest")
     extracted = work / "artifact"
     names = safe_extract(zip_path, extracted)
-    check_layout(extracted, names)
+    check_layout(extracted, names, target)
 
     current = git_out(repo_root, "rev-parse", "HEAD")
     require_hex(current, HEX40_RE, "the current HEAD")
@@ -1742,7 +1789,6 @@ def verify(args) -> dict:
     require(run_prefix == current_prefix,
             "the updater recipe above open-update-pr changed after the source run")
 
-    base_lock = load_json(engine_dir / "ENGINE-LOCK.json", "the tracked ENGINE-LOCK.json")
     baseline = check_baseline_still_current(
         engine_dir, base_lock, extracted / "logs" / "baseline-binary-verify.json")
     verified = verify_candidate_artifact(extracted, engine_dir, base_lock, baseline)
@@ -1752,8 +1798,9 @@ def verify(args) -> dict:
             "the candidate binary digest is not the build receipt digest")
     require(verified["binaryBytes"] == verified["receipt"]["artifact"]["bytes"],
             "the candidate binary size is not the build receipt size")
-    require(verified["elf"]["e_machine"] == 243 and verified["elf"]["static"] is True,
-            "the candidate binary is not a static RISC-V ELF")
+    require(verified["elf"]["e_machine"] == GUEST_TARGETS[target].elf_machine
+            and verified["elf"]["static"] is True,
+            "the candidate binary is not a static ELF for the tracked guest target")
 
     protected_digest = protected_inputs_digest(repo_root, head_sha)
     metadata = {
@@ -1774,7 +1821,7 @@ def verify(args) -> dict:
         "candidate": candidate,
         "baseline": {key: baseline[key] for key in BASELINE_KEYS},
         "binary": {
-            "path": f"dist/{candidate['engineId']}/{TARGET_TRIPLE}/floe-impeccable",
+            "path": f"dist/{candidate['engineId']}/{target}/floe-impeccable",
             "sha256": verified["binarySha256"],
             "bytes": verified["binaryBytes"],
             "elfMachine": verified["elf"]["e_machine"],

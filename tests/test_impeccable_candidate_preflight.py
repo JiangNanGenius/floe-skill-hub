@@ -72,6 +72,7 @@ FROZEN_PROVENANCE = (
 CANDIDATE_COMMIT = "f29cd24fdecfa5612e35e34c1c868d4a3fca930c"
 CANDIDATE_TREE = "dd704e4fe593e595f274637332aa1ee35060bace"
 CANDIDATE_VERSION = "0.1.18"
+FIXTURE_COMMIT = "f" * 40
 
 
 def load_builder():
@@ -81,14 +82,14 @@ def load_builder():
     return module
 
 
-def run_apply(module, patch_dir, tree):
+def run_apply(module, patch_dir, tree, commit=FIXTURE_COMMIT):
     """Call the real apply_patches with output captured; returns (result, stdout)."""
     old = module.PATCH_DIR
     module.PATCH_DIR = Path(patch_dir)
     buf = io.StringIO()
     try:
         with redirect_stdout(buf):
-            applied = module.apply_patches(Path(tree))
+            applied = module.apply_patches(Path(tree), commit)
     finally:
         module.PATCH_DIR = old
     return applied, buf.getvalue()
@@ -199,7 +200,7 @@ class SyntheticApplyPatchTests(unittest.TestCase):
         try:
             with redirect_stdout(buf):
                 with self.assertRaises(SystemExit):
-                    self.module.apply_patches(tree)
+                    self.module.apply_patches(tree, FIXTURE_COMMIT)
         finally:
             self.module.PATCH_DIR = old
         payload = json.loads(buf.getvalue())
@@ -220,7 +221,7 @@ class SyntheticApplyPatchTests(unittest.TestCase):
             fake = subprocess.CompletedProcess([], 0, marker, "")
             with mock.patch.object(self.module.subprocess, "run", return_value=fake):
                 with self.assertRaises(SystemExit, msg=message):
-                    self.module.apply_patches(tree)
+                    self.module.apply_patches(tree, FIXTURE_COMMIT)
 
     def test_every_patch_invocation_pins_the_application_contract(self):
         tree = self.make_tree(self.shift_head(BASE_FILE, 2))
@@ -236,7 +237,7 @@ class SyntheticApplyPatchTests(unittest.TestCase):
         try:
             with mock.patch.object(self.module.subprocess, "run", side_effect=spy):
                 with redirect_stdout(io.StringIO()):
-                    self.module.apply_patches(tree)
+                    self.module.apply_patches(tree, FIXTURE_COMMIT)
         finally:
             self.module.PATCH_DIR = old
         self.assertEqual(len(calls), 2, "dry-run plus real apply")
@@ -306,7 +307,7 @@ class RealPatchSetProbeTests(unittest.TestCase):
         tree = self.export(commit)
         self.assertEqual((tree / "ENGINE_VERSION").read_text().strip(),
                          lock["upstream"]["engineVersion"])
-        applied, out = run_apply(self.module, TRACKED_PATCH_DIR, tree)
+        applied, out = run_apply(self.module, TRACKED_PATCH_DIR, tree, commit)
         self.assertEqual(applied, [{"patch": n, "sha256": d} for n, d in self.tracked_manifest()],
                          "applied patch digests must match the frozen published manifest")
         self.assertEqual(artifacts(tree), [])
@@ -321,7 +322,7 @@ class RealPatchSetProbeTests(unittest.TestCase):
         self.assertEqual(head, CANDIDATE_TREE, "candidate tree drifted from run 40614187492")
         tree = self.export(CANDIDATE_COMMIT)
         self.assertEqual((tree / "ENGINE_VERSION").read_text().strip(), CANDIDATE_VERSION)
-        applied, _ = run_apply(self.module, TRACKED_PATCH_DIR, tree)
+        applied, _ = run_apply(self.module, TRACKED_PATCH_DIR, tree, CANDIDATE_COMMIT)
         self.assertEqual(applied, [{"patch": n, "sha256": d} for n, d in self.tracked_manifest()])
         self.assertEqual(artifacts(tree), [],
                          "run 40614187492 regression: offset application must not fail the audit")

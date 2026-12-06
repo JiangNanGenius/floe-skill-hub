@@ -248,7 +248,8 @@ class TestRealBootstrapBehavior(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0,
                             "without the logs dir the tee must still fail the pipeline")
         self.assertIn("No such file or directory", result.stderr)
-        self.assertIn("tee", result.stderr)
+        self.assertIn(str(self.runner_temp / "logs" / "stage-candidate-engine.json"),
+                      result.stderr)
         self.assertTrue(self.staged_marker().is_file(),
                         "the staging script itself must have succeeded")
         stdout_json = json.loads(result.stdout)

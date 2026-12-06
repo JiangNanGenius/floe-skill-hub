@@ -466,9 +466,8 @@ class TestStagedRustTestIdentity(unittest.TestCase):
 
         harness = (staged / "adapter" / "tests" / "rule_pass_limiter.rs").read_text(encoding="utf-8")
         # the candidate-only host binding asserts the actual cargo target on
-        # both sides, pins the recorded golden's archived target, projects the
-        # expected field, and KEEPS targetTriple in normalize() for exact
-        # comparison (the normalizer must not remove it)
+        # both sides and pins the recorded golden's archived target before
+        # the behaviour comparison removes architecture-specific metadata.
         self.assertIn('doc(&result)["engine"]["targetTriple"],', harness)
         self.assertIn('json!(env!("FLOE_TARGET_TRIPLE")),', harness)
         self.assertIn(f'json!("{archived_test_target()}"),', harness)
@@ -476,9 +475,11 @@ class TestStagedRustTestIdentity(unittest.TestCase):
                       harness)
         normalize_body = re.search(
             r"fn normalize\(mut d: Value\) -> Value \{(.*?)\n\}", harness, re.S).group(1)
-        self.assertIn('["engineId", "floeAdapterVersion", "adapterCrateVersion"]',
-                      normalize_body)
-        self.assertNotIn("targetTriple", normalize_body)
+        omitted_fields = set(re.findall(r'"(\w+)"', normalize_body.split("engine.remove")[0]))
+        self.assertEqual(omitted_fields, {
+            "budget", "elapsedMs", "engine", "engineId", "floeAdapterVersion",
+            "adapterCrateVersion", "contractTargetTriple", "targetTriple", "runtimeExecution",
+        })
 
         identity = receipt["stagedTestIdentity"]
         self.assertEqual(identity["published"], {

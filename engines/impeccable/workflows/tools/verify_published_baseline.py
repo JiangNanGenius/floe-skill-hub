@@ -3,7 +3,7 @@
 GHA comparison boundary — never the candidate's own output.
 
 The updater pipeline compares a candidate engine against the current published
-engine, re-executed in the same hosted emulated-riscv64 matrix. That baseline
+engine, re-executed in the same hosted emulated guest-target matrix. That baseline
 must be the official qualified artifact, bound to the tracked lock and the
 tracked contract — this tool is the fail-closed binding at both ends:
 
@@ -22,14 +22,14 @@ tracked contract — this tool is the fail-closed binding at both ends:
   --verify-record   AFTER the baseline re-run has been recorded as a temp,
                     versioned expected tree (never committed): the recorded
                     tree's MANIFEST must bind the exact digest-verified binary
-                    sha256, must have been observed under linux/riscv64
+                    sha256, must have been observed under matching guest-target
                     emulation with the full behaviour matrix clean (all checks
                     passed, no failures, upstream parity byte-identical), must
                     carry every case the committed goldens carry, and every
                     recorded result document must show the published identity
                     — upstream pin, engineId, floeAdapterVersion AND
                     adapterCrateVersion equal to the lock, targetTriple/abi/
-                    runtimeExecution riscv64. A candidate result tree can
+                    runtimeExecution for the published target. A candidate result tree can
                     never pass this gate: its engine identity is the candidate
                     lock's, which the tracked lock forbids. This is what stops
                     "bless the candidate output as the baseline".
@@ -55,15 +55,23 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 ENGINE_ID_RE = re.compile(r"impeccable-([0-9]+\.[0-9]+\.[0-9]+)\+floe\.([0-9]+\.[0-9]+\.[0-9]+)")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX40 = re.compile(r"[0-9a-f]{40}")
-TARGET_TRIPLE = "riscv64gc-unknown-linux-musl"
-# The runtime facts a baseline observed under the hosted emulated matrix must
-# show; anything else means the record did not come from that environment.
-REQUIRED_TARGET_TRIPLE = TARGET_TRIPLE
-REQUIRED_RUNTIME_EXECUTION = "riscv64-linux"
+
+class GuestTarget(NamedTuple):
+    docker_arch: str
+    uname_arch: str
+    elf_machine: int
+    elf_name: str
+
+
+GUEST_TARGETS = {
+    "riscv64gc-unknown-linux-musl": GuestTarget("riscv64", "riscv64", 243, "RISC-V"),
+    "aarch64-unknown-linux-musl": GuestTarget("arm64", "aarch64", 183, "AArch64"),
+}
 
 
 def fail(error: str, **detail) -> int:
@@ -123,6 +131,11 @@ def load_published_identity(lock_path: Path, engine_dir: Path) -> dict:
         problems.append(f"tracked contract engine.upstreamEngineVersion {ceng.get('upstreamEngineVersion')!r} != {version!r}")
     if ceng.get("floeAdapterVersion") != adapter:
         problems.append(f"tracked contract engine.floeAdapterVersion {ceng.get('floeAdapterVersion')!r} != {adapter!r}")
+    target = ceng.get("targetTriple")
+    targets = lock.get("targets")
+    if (not isinstance(target, str) or target not in GUEST_TARGETS
+            or not isinstance(targets, dict) or target not in targets):
+        problems.append(f"tracked contract target {target!r} is not a supported guest target in the lock")
     probe = next((v for v in (contract.get("verbs") or [])
                   if isinstance(v, dict) and v.get("name") == "engine-probe"), None)
     want_probe = f"impeccable-engine {version}+floe.{adapter}\n"
@@ -140,6 +153,7 @@ def load_published_identity(lock_path: Path, engine_dir: Path) -> dict:
         "artifactSha256": artifact_sha,
         "artifactBytes": artifact_bytes,
         "contractSha256": sha256_file(contract_path),
+        "targetTriple": target,
         "probeStdout": want_probe,
     }
 
@@ -150,7 +164,10 @@ def verify_binary(args) -> int:
     if ident["problems"]:
         return fail("the tracked lock and tracked contract do not agree on one published identity",
                     problems=ident["problems"])
-    dist_dir = engine_dir / "dist" / ident["engineId"] / TARGET_TRIPLE
+    if args.target and args.target != ident["targetTriple"]:
+        return fail("the requested target disagrees with the published guest target",
+                    requested=args.target, published=ident["targetTriple"])
+    dist_dir = engine_dir / "dist" / ident["engineId"] / ident["targetTriple"]
     binary = dist_dir / "floe-impeccable"
     if not binary.is_file():
         return fail("the published baseline artifact is missing for the tracked lock identity",
@@ -194,11 +211,12 @@ def verify_binary(args) -> int:
         "upstream": {"commit": ident["upstreamCommit"], "tree": ident["upstreamTree"],
                      "engineVersion": ident["engineVersion"]},
         "binaryPath": str(binary),
+        "targetTriple": ident["targetTriple"],
         "sha256": digest,
         "bytes": size,
         "contractSnapshotSha256": ident["contractSha256"],
         "note": "tracked bytes only; nothing executed, committed or published; the workflow "
-                "re-runs this binary in the hosted emulated riscv64 matrix and records TEMP results",
+                "re-runs this binary in the hosted guest-target matrix and records temporary results",
     }
     out = Path(args.out).expanduser().resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -213,6 +231,10 @@ def verify_record(args) -> int:
     if ident["problems"]:
         return fail("the tracked lock and tracked contract do not agree on one published identity",
                     problems=ident["problems"])
+    if args.target and args.target != ident["targetTriple"]:
+        return fail("the requested target disagrees with the published guest target",
+                    requested=args.target, published=ident["targetTriple"])
+    target = GUEST_TARGETS[ident["targetTriple"]]
     receipt_path = Path(args.receipt).expanduser().resolve()
     record = Path(args.record).expanduser().resolve()
     if not receipt_path.is_file():
@@ -231,16 +253,24 @@ def verify_record(args) -> int:
         if receipt.get("engineId") != ident["engineId"]:
             problems.append(f"the binary receipt names {receipt.get('engineId')!r}, not the tracked "
                             f"published identity {ident['engineId']!r}")
+        if receipt.get("targetTriple") != ident["targetTriple"]:
+            problems.append("the binary receipt does not bind the published guest target")
         bound_binary = Path(receipt.get("binaryPath", ""))
-        if not bound_binary.is_file() or sha256_file(bound_binary) != ident["artifactSha256"]:
+        expected_binary = engine_dir / "dist" / ident["engineId"] / ident["targetTriple"] / "floe-impeccable"
+        if (bound_binary != expected_binary or not bound_binary.is_file()
+                or sha256_file(bound_binary) != ident["artifactSha256"]):
             problems.append("the binary the receipt bound has drifted from the official lock digest since verification")
     if manifest.get("kind") != "engine-observed goldens":
         problems.append(f"unexpected record kind: {manifest.get('kind')!r}")
     if manifest.get("engine", {}).get("sha256") != ident["artifactSha256"]:
         problems.append("the recorded tree was not produced by the digest-verified published binary")
-    observed = (manifest.get("observedOn") or {}).get("runner") or ""
-    if "linux/riscv64" not in observed and "riscv64" not in observed:
-        problems.append(f"the record was not observed in the riscv64 matrix: runner {observed!r}")
+    host = manifest.get("observedOn") or {}
+    observed = host.get("runner") or ""
+    uname = host.get("uname")
+    if (not observed.startswith(f"docker linux/{target.docker_arch} ")
+            or not isinstance(uname, list) or uname[:2] != ["Linux", target.uname_arch]):
+        problems.append(f"the record was not observed in the linux/{target.docker_arch} matrix: "
+                        f"runner {observed!r}, uname {uname!r}")
     ver = manifest.get("verification") or {}
     if not ver:
         problems.append("the record carries no behaviour-matrix verification block; the baseline "
@@ -276,8 +306,8 @@ def verify_record(args) -> int:
         "engineId": ident["engineId"],
         "floeAdapterVersion": ident["adapterVersion"],
         "adapterCrateVersion": ident["adapterVersion"],
-        "targetTriple": REQUIRED_TARGET_TRIPLE,
-        "runtimeExecution": REQUIRED_RUNTIME_EXECUTION,
+        "targetTriple": ident["targetTriple"],
+        "runtimeExecution": f"{target.uname_arch}-linux",
     }
     for case, entry in sorted(cases.items()):
         file_name = (entry or {}).get("file")
@@ -303,10 +333,11 @@ def verify_record(args) -> int:
         "record": str(record),
         "label": label,
         "engineSha256": ident["artifactSha256"],
+        "targetTriple": ident["targetTriple"],
         "cases": len(cases),
         "trackedGoldenCasesCovered": len(tracked_cases),
         "note": "the temp baseline record is bound to the official lock digest, the published "
-                "identity and a clean emulated-riscv64 behaviour matrix; candidate output cannot "
+                "identity and a clean guest-target behaviour matrix; candidate output cannot "
                 "satisfy this gate and is never blessed as a baseline",
     }
     out = Path(args.out).expanduser().resolve()
@@ -322,6 +353,8 @@ def main() -> int:
     ap.add_argument("--verify-record", action="store_true")
     ap.add_argument("--engine-dir", required=True, type=Path)
     ap.add_argument("--lock", required=True, type=Path)
+    ap.add_argument("--target", choices=GUEST_TARGETS,
+                    help="require this target to match the published lock and contract")
     ap.add_argument("--receipt", type=Path, default=None)
     ap.add_argument("--record", type=Path, default=None)
     ap.add_argument("--out", required=True, type=Path)

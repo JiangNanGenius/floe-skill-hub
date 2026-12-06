@@ -132,6 +132,8 @@ def render_review_body(metadata: dict) -> str:
     artifact_url = f"https://github.com/{repository}/actions/artifacts/{artifact['id']}"
     source_url = f"https://github.com/{repository}/commit/{source['headSha']}"
     route = build["comparisonRoute"]
+    guest = ("Floe Linux guest (TinyEMU)" if metadata["binary"]["elfMachine"] == 243
+             else "Floe ARM64 Linux guest")
     return f"""## Impeccable engine {candidate['engineVersion']} — draft review proposal
 
 This draft PR was created by the PR-only recovery workflow from an already
@@ -145,15 +147,14 @@ verified candidate binary and its receipts were reused unchanged.
 - candidate artifact: [`impeccable-engine-candidate` {artifact['id']}]({artifact_url}) with digest `{artifact['digest']}`
 - routed comparison: `{route}` (exactly one Needs/facts comparison ran)
 
-Gates that ran on the candidate in that run: pinned-source riscv64 static build
+Gates that ran on the candidate in that run: pinned-source static guest build
 (from the staged candidate engine tree) with the dependency audit, adapter suite
-on the host, contract coherence, the behaviour matrix on emulated riscv64 and on
-the host, exactly one routed Needs/facts fixpoint regression against the
+on the host, contract coherence, the behaviour matrix on the host and the emulated guest target, exactly one routed Needs/facts fixpoint regression against the
 digest-bound published baseline, and the public stage 1 regeneration of the
 candidate-derived skill source.
 
 **Status: `candidate-update-not-qualified`.** This is host and hosted-emulated
-proof only. The real Floe Linux guest (TinyEMU) run and the App-side acceptance
+proof only. The real {guest} run and App-side acceptance
 have NOT been performed and remain required before packaging or publication.
 Nothing here is published, signed, merged or installed. Only
 `engines/impeccable/ENGINE-LOCK.json` is proposed in this PR; no binary, source
@@ -173,8 +174,7 @@ Reviewer checklist before this can move forward:
    name the route and its reason): engine identity changes appear as
    `candidateIdentityChanges` evidence and any real finding/coverage change
    stays review-blocking;
-5. run the engine in the real Floe Linux guest (TinyEMU; emulated execution is
-   not guest proof), record latency and peak memory, and complete the App-side
+5. run the engine in the real {guest}, record latency and peak memory, and complete the App-side
    acceptance;
 6. only then let the release owner package, sign and publish. A failed gate
    leaves the current pin and any installed engine untouched.

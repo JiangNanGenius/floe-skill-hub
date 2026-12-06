@@ -1321,7 +1321,7 @@ def derive_expected_apply_set(repo_root, base_commit, stage_root, *, today,
         # Scripted offers verify against the EXACT plane of the reused prior
         # proof (loaded below): the accepted-plane set is used only to
         # validate the signed prior proof itself, never to accept a staged
-        # record that relabels the reused plane. (Root review 2026-11-05.)
+        # record that relabels the reused plane.
         expected_execution = ({"os": None, "arch": "n/a", "evidence": "unproven"}
                               if guide else None)
         staged_tier = entry["candidate"].get("tier")

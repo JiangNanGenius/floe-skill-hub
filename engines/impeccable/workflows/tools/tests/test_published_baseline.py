@@ -6,7 +6,7 @@ binding that makes the honest GHA comparison boundary real:
     published identity to the official lock digests, SHA256SUMS and the
     tracked contract identity;
   * --verify-record refuses any recorded tree that was not produced by that
-    exact digest-verified binary under a clean emulated-riscv64 behaviour
+    exact digest-verified binary under a clean emulated ARM64 behaviour
     matrix with the published identity — candidate output can never be
     blessed as a baseline.
 
@@ -50,6 +50,9 @@ ARTIFACT_SHA = LOCK["component"]["artifactSha256"]
 ARTIFACT_BYTES = LOCK["component"]["artifactBytes"]
 ADAPTER = LOCK["floe"]["adapterVersion"]
 UPSTREAM = LOCK["upstream"]
+TARGET = "aarch64-unknown-linux-musl"
+ARCH = "arm64"
+UNAME_ARCH = "aarch64"
 
 BASE_ENV = {
     "PATH": "/usr/bin:/bin",
@@ -78,11 +81,11 @@ def published_engine_block(**over) -> dict:
         "pinAuthority": UPSTREAM["pinAuthority"],
         "floeAdapterVersion": ADAPTER,
         "engineId": ENGINE_ID,
-        "targetTriple": "riscv64gc-unknown-linux-musl",
+        "targetTriple": TARGET,
         "abi": "static ELF, no dynamic loader dependency",
         "adapterCrateVersion": ADAPTER,
-        "contractTargetTriple": "riscv64gc-unknown-linux-musl",
-        "runtimeExecution": "riscv64-linux",
+        "contractTargetTriple": TARGET,
+        "runtimeExecution": f"{UNAME_ARCH}-linux",
     }
     block.update(over)
     return block
@@ -103,11 +106,11 @@ class ToolCase(unittest.TestCase):
     def write_record(self, *, cases_docs=None, manifest_over=None,
                      doc_over=None, engine_sha=ARTIFACT_SHA, drop_cases=(),
                      label=f"published-baseline-{ENGINE_ID}",
-                     runner="docker linux/riscv64 alpine:3.20 (published baseline re-run)") -> Path:
+                     runner=f"docker linux/{ARCH} alpine:3.20 (published baseline re-run)") -> Path:
         """Synthesise a recorded baseline tree exactly in the export_expected
         shape, built from the REAL committed case list so coverage is tested
         against the true matrix."""
-        record = self.tmp / f"expected-baseline-{next(self._record_seq)}" / "riscv64-docker"
+        record = self.tmp / f"expected-baseline-{next(self._record_seq)}" / f"{ARCH}-docker"
         record.mkdir(parents=True)
         tracked = json.loads((TRACKED_GOLDENS / "MANIFEST.json").read_text(encoding="utf-8"))
         manifest = {
@@ -115,7 +118,7 @@ class ToolCase(unittest.TestCase):
             "label": label,
             "normalization": "budget.elapsedMs and error.detail.elapsedMs normalized to 0; "
                              "facts file sources reduced to basenames",
-            "observedOn": {"uname": ["Linux", "riscv64", "6.8.0-117-generic"],
+            "observedOn": {"uname": ["Linux", UNAME_ARCH, "6.8.0-117-generic"],
                            "runner": runner, "hostPlatform": "Ubuntu-24.04-x86_64"},
             "engine": {"binary": "floe-impeccable", "sha256": engine_sha},
             "verification": {"checksTotal": 74, "checksPassed": 74, "failures": [],
@@ -167,6 +170,14 @@ class TestVerifyBinary(ToolCase):
         self.assertEqual(data["sha256"], ARTIFACT_SHA)
         self.assertEqual(data["bytes"], ARTIFACT_BYTES)
         self.assertEqual(data["upstream"]["commit"], UPSTREAM["commit"])
+        self.assertEqual(data["targetTriple"], TARGET)
+
+    def test_requested_legacy_target_cannot_select_the_active_artifact(self):
+        proc = run(["--verify-binary", "--engine-dir", str(ENGINE_DIR),
+                    "--lock", str(TRACKED_LOCK), "--target", "riscv64gc-unknown-linux-musl",
+                    "--out", str(self.tmp / "wrong-target.json")])
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("disagrees with the published guest target", proc.stdout)
 
     def test_tampered_lock_digest_fails_closed(self):
         lock = json.loads(TRACKED_LOCK.read_text(encoding="utf-8"))
@@ -200,7 +211,7 @@ class TestVerifyBinary(ToolCase):
                         fake_engine / "dist" / ENGINE_ID)
         shutil.copytree(TRACKED_CONTRACT_DIR, fake_engine / "contract",
                         ignore=shutil.ignore_patterns("expected"))
-        notice = (fake_engine / "dist" / ENGINE_ID / "riscv64gc-unknown-linux-musl"
+        notice = (fake_engine / "dist" / ENGINE_ID / TARGET
                   / "NOTICE-impeccable.md")
         notice.write_text(notice.read_text(encoding="utf-8") + "\nappended\n", encoding="utf-8")
         proc, _ = self.binary_receipt(engine_dir=fake_engine)
@@ -253,7 +264,16 @@ class TestVerifyRecord(ToolCase):
         record = self.write_record(runner="local host, aarch64-apple-darwin dev build")
         vproc, _ = self.verify_record(record, receipt)
         self.assertEqual(vproc.returncode, 2, vproc.stdout)
-        self.assertIn("riscv64", vproc.stdout)
+        self.assertIn("linux/arm64", vproc.stdout)
+
+    def test_legacy_uname_is_refused_even_with_arm64_runner_label(self):
+        proc, receipt = self.binary_receipt()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        record = self.write_record(manifest_over=[
+            ("observedOn.uname", ["Linux", "riscv64", "6.8.0"])])
+        vproc, _ = self.verify_record(record, receipt)
+        self.assertEqual(vproc.returncode, 2, vproc.stdout)
+        self.assertIn("linux/arm64", vproc.stdout)
 
     def test_dirty_matrix_record_is_refused(self):
         proc, receipt = self.binary_receipt()
@@ -326,7 +346,7 @@ ROUTE_SUMMARY_STEP = "Record the Needs/facts comparison route"
 BASELINE_BINARY_STEP = "Verify the published baseline binary against the official lock"
 PUBLISHED_WORKTREE_STEP = ("Check out the baseline's own pinned tree "
                            "(temp worktree of the existing clone)")
-PUBLISHED_MATRIX_STEP = "Behaviour matrix on the published baseline (emulated riscv64)"
+PUBLISHED_MATRIX_STEP = "Behaviour matrix on the published baseline (emulated ARM64)"
 PUBLISHED_RECORD_STEP = ("Record the versioned baseline results "
                          "(temp only; never committed, never blessed)")
 PUBLISHED_BIND_STEP = "Bind the recorded baseline tree to the official lock and binary"
@@ -421,13 +441,13 @@ class TestBaselineRouting(ToolCase):
         """An ENGINE_DIR whose committed goldens were (synthetically) re-recorded
         from the digest-bound published baseline."""
         root = self.tmp / f"engine-{next(self._seq)}"
-        goldens = root / "contract" / "expected" / "riscv64-docker"
+        goldens = root / "contract" / "expected" / f"{ARCH}-docker"
         goldens.mkdir(parents=True)
         (root / "ENGINE-LOCK.json").write_text(TRACKED_LOCK.read_text(encoding="utf-8"),
                                                encoding="utf-8")
         manifest = {
             "kind": "engine-observed goldens",
-            "label": "riscv64-docker",
+            "label": f"{ARCH}-docker",
             "engine": {"binary": "floe-impeccable",
                        "sha256": engine_sha if engine_sha is not None else ARTIFACT_SHA},
             "cases": {},
@@ -443,7 +463,7 @@ class TestBaselineRouting(ToolCase):
         return root
 
     def rewrite_manifest(self, engine_dir: Path, updates: dict) -> None:
-        path = engine_dir / "contract" / "expected" / "riscv64-docker" / "MANIFEST.json"
+        path = engine_dir / "contract" / "expected" / f"{ARCH}-docker" / "MANIFEST.json"
         manifest = json.loads(path.read_text(encoding="utf-8"))
         manifest.update(updates)
         path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -451,7 +471,8 @@ class TestBaselineRouting(ToolCase):
     def run_route(self, engine_dir: Path):
         script = self.tmp / f"route-{next(self._seq)}.py"
         script.write_text(route_script(), encoding="utf-8")
-        env = dict(BASE_ENV, RUNNER_TEMP=str(self.runner_temp), ENGINE_DIR=str(engine_dir))
+        env = dict(BASE_ENV, RUNNER_TEMP=str(self.runner_temp), ENGINE_DIR=str(engine_dir),
+                   DOCKER_ARCH=ARCH, RUST_TARGET=TARGET)
         proc = subprocess.run([sys.executable, str(script)], capture_output=True,
                               text=True, env=env, timeout=120)
         outputs = {}
@@ -467,9 +488,9 @@ class TestBaselineRouting(ToolCase):
         proc, out = self.run_route(ENGINE_DIR)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(out["baseline_route"], "published")
-        self.assertIn("different binary digest", out["baseline_route_reason"])
+        self.assertEqual(out["baseline_route_reason"],
+                         "no committed goldens for the published guest target")
         self.assertIn(ARTIFACT_SHA, proc.stderr)
-        self.assertIn("af8795bf", proc.stderr)
         self.assertNotIn(ARTIFACT_SHA, out.values())
 
     def test_identity_matched_frozen_goldens_route_to_historical(self):
@@ -517,6 +538,7 @@ class TestBaselineRouting(ToolCase):
             ("upstream.commit", "f" * 40),
             ("upstream.tree", "e" * 40),
             ("upstream.engineVersion", "0.1.16"),
+            ("targetTriple", "riscv64gc-unknown-linux-musl"),
         ]
         for key_path, value in mutations:
             with self.subTest(field=key_path, value=value):
@@ -543,7 +565,7 @@ class TestBaselineRouting(ToolCase):
         cases = []
 
         root = self.fake_engine_dir()
-        (root / "contract" / "expected" / "riscv64-docker" / "MANIFEST.json").unlink()
+        (root / "contract" / "expected" / f"{ARCH}-docker" / "MANIFEST.json").unlink()
         cases.append(("missing-manifest", root))
 
         root = self.fake_engine_dir()
@@ -559,18 +581,18 @@ class TestBaselineRouting(ToolCase):
         cases.append(("non-hex-digest", root))
 
         root = self.fake_engine_dir()
-        (root / "contract" / "expected" / "riscv64-docker"
+        (root / "contract" / "expected" / f"{ARCH}-docker"
          / "sample-clean.result.v1.json").unlink()
         cases.append(("missing-case-file", root))
 
         root = self.fake_engine_dir()
-        target = (root / "contract" / "expected" / "riscv64-docker"
+        target = (root / "contract" / "expected" / f"{ARCH}-docker"
                   / "sample-clean.result.v1.json")
         target.write_text(target.read_text(encoding="utf-8") + "\n", encoding="utf-8")
         cases.append(("drifted-case-file", root))
 
         root = self.fake_engine_dir()
-        target = (root / "contract" / "expected" / "riscv64-docker"
+        target = (root / "contract" / "expected" / f"{ARCH}-docker"
                   / "sample-clean.result.v1.json")
         target.write_text("{not json\n", encoding="utf-8")
         cases.append(("tampered-case-file", root))
@@ -622,12 +644,12 @@ class TestBaselineRouting(ToolCase):
 
     def test_historical_comparator_still_targets_the_frozen_tracked_tree(self):
         text = "\n".join(workflow_step(HISTORICAL_COMPARATOR))
-        self.assertIn('--expected "$ENGINE_DIR/contract/expected/riscv64-docker"', text)
+        self.assertIn('--expected "$ENGINE_DIR/contract/expected/$DOCKER_ARCH-docker"', text)
         for flag in ("--engine", "--contract", "--expected", "--out",
                      "--candidate-lock", "--build-tree", "--adapter-data"):
             self.assertIn(flag, text)
         published = "\n".join(workflow_step(PUBLISHED_COMPARATOR))
-        self.assertIn('--expected "$RUNNER_TEMP/expected-baseline/riscv64-docker"', published)
+        self.assertIn('--expected "$RUNNER_TEMP/expected-baseline/$DOCKER_ARCH-docker"', published)
         self.assertIn('--candidate-lock "$RUNNER_TEMP/candidate-lock/ENGINE-LOCK.json"',
                       published)
 
@@ -642,7 +664,8 @@ class TestBaselineRouting(ToolCase):
         script.write_text(step_run_block(ROUTE_STEP), encoding="utf-8")
         out_path = self.tmp / "github-output"
         env = dict(BASE_ENV, RUNNER_TEMP=str(self.runner_temp),
-                   ENGINE_DIR=str(ENGINE_DIR), GITHUB_OUTPUT=str(out_path))
+                   ENGINE_DIR=str(ENGINE_DIR), GITHUB_OUTPUT=str(out_path),
+                   DOCKER_ARCH=ARCH, RUST_TARGET=TARGET)
         proc = subprocess.run(["bash", str(script)], capture_output=True, text=True,
                               env=env, timeout=120)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

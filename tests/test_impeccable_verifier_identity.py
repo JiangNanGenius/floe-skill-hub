@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verifier identity tests: the runtime handshake of verify_engine_run.py is
 derived strictly from the contract the run authenticates against — for the
-published 0.1.17+floe.1.1.1 baseline (tracked contract) and for a staged
+published ARM64 baseline (tracked contract) and for a staged
 0.1.18+floe.1.1.1 candidate (staged contract) — and fails closed on any
 self-inconsistent or unusable contract BEFORE anything executes.
 
@@ -58,6 +58,9 @@ CANDIDATE = {
     "tree": "dd704e4fe593e595f274637332aa1ee35060bace",
     "version": "0.1.18",
 }
+
+PUBLISHED = json.loads(TRACKED_LOCK.read_text(encoding="utf-8"))
+PUBLISHED_COMPONENT = PUBLISHED["component"]["componentVersion"]
 
 ADAPTER_VERSION = re.search(
     r'^version\s*=\s*"([^"]+)"\s*$',
@@ -130,9 +133,9 @@ def named_checks(report: dict) -> dict:
 class TestContractIdentityDerivation(unittest.TestCase):
     def test_tracked_published_contract(self):
         identity = VERIFY.contract_identity(TRACKED_CONTRACT)
-        self.assertEqual(identity["engineId"], "impeccable-0.1.17+floe.1.1.1")
-        self.assertEqual(identity["componentVersion"], "0.1.17+floe.1.1.1")
-        self.assertEqual(identity["probeStdout"], "impeccable-engine 0.1.17+floe.1.1.1\n")
+        self.assertEqual(identity["engineId"], PUBLISHED["engineId"])
+        self.assertEqual(identity["componentVersion"], PUBLISHED_COMPONENT)
+        self.assertEqual(identity["probeStdout"], f"impeccable-engine {PUBLISHED_COMPONENT}\n")
 
     def test_staged_candidate_contract_projects_0_1_18(self):
         with tempfile.TemporaryDirectory(prefix="verifier-identity-") as t:
@@ -210,13 +213,11 @@ class TestRuntimeIdentityChecks(unittest.TestCase):
         self.assertTrue(checks["--version prints engine+adapter"])
 
     def test_published_baseline_identity_passes_fixed_verifier(self):
-        # The ORIGINAL hardcoded gate (`version == "0.1.17+floe.1.0.0"`) failed
-        # the published qualified 1.1.1 baseline. The fixed verifier, derived
-        # from the tracked contract, accepts it.
+        # The verifier follows the published contract as the adapter changes.
         tmp = self.staged_tmp()
         checks = self.run_eval(tmp, TRACKED_CONTRACT,
-                               "impeccable-engine 0.1.17+floe.1.1.1\n",
-                               "0.1.17+floe.1.1.1\n")
+                               f"impeccable-engine {PUBLISHED_COMPONENT}\n",
+                               f"{PUBLISHED_COMPONENT}\n")
         self.assertTrue(checks["engine-probe answers the handshake"])
         self.assertTrue(checks["--version prints engine+adapter"])
 
@@ -225,8 +226,8 @@ class TestRuntimeIdentityChecks(unittest.TestCase):
         # stale handshake: claims the previous published version against the
         # staged candidate contract
         checks = self.run_eval(tmp, staged_contract,
-                               "impeccable-engine 0.1.17+floe.1.1.1\n",
-                               "0.1.18+floe.1.1.1\n")
+                               f"impeccable-engine {PUBLISHED_COMPONENT}\n",
+                               f"0.1.18+floe.{ADAPTER_VERSION}\n")
         self.assertFalse(checks["engine-probe answers the handshake"])
         self.assertTrue(checks["--version prints engine+adapter"])
         # spoofed version line

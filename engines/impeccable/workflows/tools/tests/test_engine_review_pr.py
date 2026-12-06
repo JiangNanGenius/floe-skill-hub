@@ -447,6 +447,19 @@ class TestCandidateReuseProof(ReviewHarness):
             with self.assertRaises(verify.Refusal, msg=label):
                 verify.elf_facts(path)
 
+    def test_arm64_artifact_identity_cannot_use_the_archived_riscv_profile(self):
+        arm = verify.ARM64_TARGET_TRIPLE
+        lock = dict(self.fixture["base_lock"], targets={arm: {"linkage": "static"}})
+        self.assertEqual(verify.locked_guest_target(lock), arm)
+        binary = self.root / "arm64-elf"
+        binary.write_bytes(fixture.make_elf(512, machine=183))
+        self.assertEqual(verify.elf_facts(binary, arm)["e_machine"], 183)
+        with self.assertRaisesRegex(verify.Refusal, "not RISC-V"):
+            verify.elf_facts(binary)
+        binary.write_bytes(fixture.make_elf(512, machine=243))
+        with self.assertRaisesRegex(verify.Refusal, "not AArch64"):
+            verify.elf_facts(binary, arm)
+
     def test_same_candidate_lock_normalizes_only_descriptive_fields(self):
         proposal = copy.deepcopy(self.metadata["lockProposal"])
         other = copy.deepcopy(proposal)
@@ -925,7 +938,7 @@ esac
     def test_helper_does_not_leave_pycache_without_env(self):
         repo = self.make_copy("write-pycache")
         tools = repo / "engines/impeccable/workflows/tools"
-        for name in ("open_review_pr.py", "verify_candidate_reuse.py"):
+        for name in ("open_review_pr.py", "verify_candidate_reuse.py", "verify_published_baseline.py"):
             shutil.copyfile(TOOLS_DIR / name, tools / name)
         subprocess.run(["git", "-C", str(repo), "add", "engines/impeccable/workflows/tools"],
                        check=True, env=fixture.GIT_ENV)
