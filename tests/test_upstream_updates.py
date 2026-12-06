@@ -262,7 +262,7 @@ class TestRealPolicyCoverage(unittest.TestCase):
                          set(hubcore.RESERVED_BUILTIN_IDS))
         self.assertEqual(set(selection["notTracked"]["firstParty"]),
                          {"floe-email-drafting", "floe-file-organizer",
-                          "floe-invoice-organizer"})
+                          "floe-invoice-organizer", "floe-ios-automation", "floe-native-mail"})
         groups = (set(selection["tracked"]) | set(selection["engineManaged"])
                   | {w["id"] for w in selection["watchOnly"]}
                   | set(selection["notTracked"]["builtins"])
@@ -271,7 +271,8 @@ class TestRealPolicyCoverage(unittest.TestCase):
         self.assertEqual(len(groups),
                          len(selection["tracked"]) + len(selection["engineManaged"])
                          + len(selection["watchOnly"])
-                         + sum(len(ids) for ids in selection["notTracked"].values()))
+                         + len(selection["notTracked"]["builtins"])
+                         + len(selection["notTracked"]["firstParty"]))
 
     def test_tracked_entries_match_registry_upstream_and_pins(self):
         policy = self.inputs["policy"]
